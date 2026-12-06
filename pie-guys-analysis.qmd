@@ -681,7 +681,7 @@ pt |>
 
 ## Does anyone stand out once luck is accounted for?
 
-A baker with three pies can look brilliant or terrible by chance. Empirical-Bayes shrinkage pulls each baker's mean toward the club average in proportion to how little evidence there is: bakers with few pies move a lot, regulars barely move. The hollow circle is the raw mean; the filled dot and bar are the adjusted estimate and its 95% interval.
+A baker with three pies can look brilliant or terrible by chance. Empirical-Bayes shrinkage pulls each baker's mean toward the club average in proportion to how little evidence there is: bakers with few pies move a lot, regulars barely move. The hollow circle is the raw mean; the pie and bar are the adjusted estimate and its 95% interval.
 
 ```{r}
 #| label: shrinkage
@@ -697,20 +697,38 @@ eb <- eb |> mutate(B = tau2 / (tau2 + sigma2 / n), shrunk = mu + B * (ybar - mu)
                    se = sqrt(B * sigma2 / n), lo = shrunk - 1.96 * se, hi = shrunk + 1.96 * se) |>
   arrange(shrunk) |> mutate(y = row_number())
 
+# Adjusted estimates are drawn with the pie marker (layout images); invisible
+# markers underneath carry the hover text, and a pie + label stands in for the
+# legend entry
+eb_xr <- c(min(0, eb$lo, eb$ybar) - 0.05, max(eb$hi, eb$ybar) + 0.1)
+eb_yr <- c(0.4, nrow(eb) + 0.6)
+eb_px <- 24
+eb_imgs <- c(
+  pmap(list(eb$shrunk, eb$y), \(xx, yy) list(
+    source = pie_img, xref = "x", yref = "y", x = xx, y = yy,
+    sizex = eb_px * diff(eb_xr) / 640, sizey = eb_px * diff(eb_yr) / 380,
+    xanchor = "center", yanchor = "middle", sizing = "contain", layer = "above")),
+  list(list(source = pie_img, xref = "paper", yref = "paper", x = 0.25, y = -0.24,
+            sizex = 0.045, sizey = 0.045, xanchor = "center", yanchor = "middle", sizing = "contain")))
+
 plot_ly(eb) |>
   add_segments(x = ~lo, xend = ~hi, y = ~y, yend = ~y, line = list(color = pal[["rim"]], width = 3),
                hoverinfo = "none", showlegend = FALSE) |>
   add_markers(x = ~ybar, y = ~y, name = "Raw mean",
               marker = list(symbol = "circle-open", size = 11, color = pal[["grey"]], line = list(width = 2)),
               text = ~paste0(member, "<br>Raw mean ", round(ybar, 2), " from ", n, " pies"), hoverinfo = "text") |>
-  add_markers(x = ~shrunk, y = ~y, name = "Adjusted",
-              marker = list(size = 11, color = pal[["brick"]]),
+  add_markers(x = ~shrunk, y = ~y, name = "Adjusted", showlegend = FALSE,
+              marker = list(size = eb_px, opacity = 0),
               text = ~paste0(member, "<br>Adjusted ", round(shrunk, 2), " (", round(lo, 2), " to ", round(hi, 2),
                              ")<br>Shrinkage weight on own data: ", scales::percent(B, 1)),
               hoverinfo = "text") |>
-  layout(yaxis = list(tickvals = ~y, ticktext = ~paste0(member, " (", n, ")"), title = ""),
-         xaxis = list(title = "Mean index"), shapes = list(vline(mu)),
-         legend = list(orientation = "h", y = -0.17))
+  layout(yaxis = list(tickvals = ~y, ticktext = ~paste0(member, " (", n, ")"), title = "", range = eb_yr),
+         xaxis = list(title = "Mean index", range = eb_xr), shapes = list(vline(mu)),
+         images = eb_imgs, showlegend = TRUE,
+         legend = list(orientation = "h", x = 0, xanchor = "left", y = -0.24, yanchor = "middle"),
+         margin = list(b = 110),
+         annotations = list(list(text = "Adjusted", x = 0.27, xref = "paper", xanchor = "left",
+                                 y = -0.24, yref = "paper", yanchor = "middle", showarrow = FALSE)))
 ```
 
 Club average μ = `r round(mu, 2)`, between-baker spread τ = `r round(sqrt(tau2), 2)`, pie-to-pie noise σ = `r round(sqrt(sigma2), 2)`. `r if (tau2_raw <= 0.01) "The spread between bakers' averages is no bigger than pie-to-pie luck alone would produce (the raw estimate of τ² is at or below zero, so it is floored at 0.01). In plain terms: so far, the data can't statistically separate any baker from the club average, which is why every adjusted estimate sits near 1.0. Rankings by raw mean are mostly telling you who had good days." else "Because σ is much bigger than τ, a single pie says little about a baker; it takes several pies before the adjusted estimate trusts a baker's own record."` The index is skewed (many pies score zero), so these intervals are approximate.
