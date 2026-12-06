@@ -23,3 +23,11 @@ Add any new savory pies to `savory_pies` in section 7 (anything not listed count
 - `_masthead.html`: the seal above the title.
 - `assets/`: seal and lockup files (SVG and PNG).
 - Chart colours live in `pal` at the top of the QMD; `brand_plotly()` applies the fonts and background to every plotly chart automatically.
+
+## Publishing
+
+The report is live at <https://rharrington31.github.io/pie-guys/> (GitHub Pages, served from `main`). To update it, re-render and push:
+
+```bash
+quarto render pie-guys-analysis.qmd && git add -A && git commit -m "Update report" && git push
+```
