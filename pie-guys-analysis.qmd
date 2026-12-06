@@ -403,11 +403,11 @@ tightest <- mtg_stats |> slice_min(margin, n = 1)
 
 # Who are the bakers?
 
-How each baker performs: who scores best, how much of that is luck, how consistent and broadly liked their pies are, whether they are improving, and what they like to bring.
+Who the bakers are: what each of them likes to bring, who scores best, how much of that is luck, how consistent and broadly liked their pies are, and whether they are improving.
 
-## Who bakes the best pies?
+## What does each baker usually make?
 
-Every dot is one pie. Use **Sort by** to order bakers by median (the default), mean, best pie, worst pie, number of pies or wins. The sorted value appears next to each name, and for the score-based options a pie marks it on the chart.
+Each row is a baker and each column a trait; the cell shows what share of their pies had it (every pie they've brought, including meeting 1). Use **Sort by** to order bakers by how often they make any one trait (savory first); that share appears next to each name. Hover for counts and for how that baker scores with and without the trait. Savory, crust, filling and gluten-free come from the sheet; hand pies and the flavour families are tagged from each pie's name and notes using the keyword rules below the chart.
 
 ```{r}
 #| label: person-summary
@@ -418,6 +418,137 @@ person <- pie_scores |>
             first_choice = sum(first[era == "Ranked choice"]), .groups = "drop") |>
   arrange(desc(median))
 ```
+
+```{r}
+#| label: profile
+#| fig-height: 7
+# Flavour families, tagged by whole-word keyword matches in the pie's name and notes
+flavour_rules <- tribble(
+  ~trait,      ~pattern,
+  "Chocolate", "chocolate|cocoa|brownie|ganache|oreo|fudge|s'?mores",
+  "Fruit",     "berry|berries|blueberr\\w*|strawberr\\w*|raspberr\\w*|blackberr\\w*|cherr\\w*|apple|pear|peach\\w*|mango|papaya|plum\\w*|fig|apricot|dates?|banana\\w*|jam|marmalade|fruit",
+  "Citrus",    "lemon|lime|orange|yuzu|tangelo|citrus|marmalade|key lime",
+  "Nut",       "pecan|pistachio\\w*|almond\\w*|hazelnut|walnut\\w*|peanut|macadamia|nuts?",
+  "Cheese",    "cheese\\w*|ricotta|gruyere|parmes\\w*|brie|mozz\\w*|cheddar|mascarpone|marscapone|feta|provolone|asiago",
+  "Meat",      "beef|chicken|pork|pepperoni|hot ?dogs?|bbq|prosciutto|proscuitto|brissola|bresaola|burger|sausage|bacon",
+  "Veg",       "spinach|tomato\\w*|onions?|mushrooms?|potato\\w*|eggplant|zucchini|leeks?|cabbage|carrots?|pumpkin|peas|cauliflower|shallots?|peppers?"
+)
+tag <- function(text, pattern) str_detect(str_to_lower(coalesce(text, "")), regex(paste0("\\b(", pattern, ")\\b")))
+
+all_pies <- pies |>
+  filter(mtg %in% completed) |>
+  mutate(text = paste(pie, notes),
+         Savory = norm(pie) %in% norm(savory_pies),
+         `Homemade crust` = diy_crust, `Homemade filling` = diy_filling, `Gluten-free` = gf,
+         `Hand pies` = str_detect(pie, regex("hand pie|empanada|samsa|piroshki", ignore_case = TRUE)))
+for (i in seq_len(nrow(flavour_rules))) {
+  all_pies[[flavour_rules$trait[i]]] <- tag(all_pies$text, flavour_rules$pattern[i])
+}
+traits <- c("Savory", "Homemade crust", "Homemade filling", "Gluten-free", "Hand pies", flavour_rules$trait)
+
+prof <- all_pies |>
+  select(pie_id, member, pie, all_of(traits)) |>
+  pivot_longer(all_of(traits), names_to = "trait", values_to = "has") |>
+  left_join(select(pie_scores, pie_id, index), by = "pie_id") |>
+  group_by(member, trait) |>
+  summarise(n = n(), k = sum(has), share = mean(has),
+            with = mean(index[has], na.rm = TRUE), without = mean(index[!has], na.rm = TRUE),
+            examples = paste(head(pie[has], 3), collapse = ", "), .groups = "drop") |>
+  mutate(across(c(with, without), ~ if_else(is.nan(.x), NA_real_, .x)))
+
+prof_rows <- person |> arrange(median, mean) |> pull(member)   # highest median at the top
+prof <- prof |> filter(member %in% prof_rows)
+zm <- prof |> select(member, trait, share) |>
+  pivot_wider(names_from = trait, values_from = share) |>
+  slice(match(prof_rows, member))
+hover_txt <- prof |>
+  mutate(t = paste0("<b>", member, "</b> · ", trait,
+                    "<br>", k, " of ", n, " pies (", scales::percent(share, 1), ")",
+                    if_else(examples == "", "", paste0("<br>e.g. ", examples)),
+                    "<br>Average index with: ", if_else(is.na(with), "–", sprintf("%.2f", with)),
+                    " · without: ", if_else(is.na(without), "–", sprintf("%.2f", without)))) |>
+  select(member, trait, t) |>
+  pivot_wider(names_from = trait, values_from = t) |>
+  slice(match(prof_rows, member))
+
+z <- as.matrix(zm[, traits]); tx <- as.matrix(hover_txt[, traits])
+
+# Cell labels: pick cream or navy, whichever has more contrast (WCAG ratio)
+# against the cell's actual colour, so text stays readable as cells get redder
+prof_scale <- list(c(0, pal[["cream"]]), c(0.35, pal[["gold"]]), c(1, pal[["brick"]]))
+label_colour <- function(v, scale) {
+  stops <- as.numeric(map_chr(scale, 1)); cols <- map_chr(scale, 2)
+  ramp <- function(x) {
+    i <- findInterval(x, stops, rightmost.closed = TRUE); i <- pmin(pmax(i, 1), length(stops) - 1)
+    t <- (x - stops[i]) / (stops[i + 1] - stops[i])
+    a <- t(col2rgb(cols[i])); b <- t(col2rgb(cols[i + 1]))
+    (a + (b - a) * t) / 255
+  }
+  lum <- function(rgb) {
+    lin <- ifelse(rgb <= 0.03928, rgb / 12.92, ((rgb + 0.055) / 1.055)^2.4)
+    as.vector(lin %*% c(0.2126, 0.7152, 0.0722))
+  }
+  ratio <- function(l1, l2) (pmax(l1, l2) + 0.05) / (pmin(l1, l2) + 0.05)
+  cell <- lum(ramp(pmin(pmax(coalesce(v, 0), 0), 1)))
+  dark <- lum(t(col2rgb(pal[["navy"]])) / 255); light <- lum(t(col2rgb(pal[["cream"]])) / 255)
+  if_else(ratio(cell, light) > ratio(cell, dark), pal[["cream"]], pal[["navy"]])
+}
+
+# Sort options: the share of pies with each trait (ties broken by median score).
+# Plotly lists the first category at the bottom, so each order runs low-to-high.
+prof_sorts <- c(
+  map(traits, \(tr) {
+    d <- prof |> filter(trait == tr) |> left_join(select(person, member, median), by = "member") |>
+      arrange(share, median)
+    list(label = tr, order = d$member,
+         value = function(m) scales::percent(d$share[match(m, d$member)], 1))
+  })
+)
+# One annotation per cell, so each label can have its own colour
+cell_labels <- pmap(list(rep(traits, each = length(prof_rows)), rep(prof_rows, times = length(traits)),
+                         as.vector(z)), \(tr, who, v) list(
+  x = tr, y = who, text = scales::percent(v, 1), showarrow = FALSE,
+  font = list(size = 10, color = label_colour(v, prof_scale))))
+prof_sorts <- map(prof_sorts, \(o) c(o, list(labels = paste0(o$order, " (", o$value(o$order), ")"))))
+prof_buttons <- map(prof_sorts, \(o) list(
+  method = "relayout", label = o$label,
+  args = list(list(yaxis.categoryarray = o$order, yaxis.tickvals = o$order, yaxis.ticktext = o$labels))))
+plot_ly(x = traits, y = prof_rows, z = z, text = tx, hoverinfo = "text", type = "heatmap",
+        colorscale = prof_scale,
+        zmin = 0, zmax = 1, xgap = 2, ygap = 2,
+        colorbar = list(title = "Share of<br>their pies", tickformat = ".0%")) |>
+  layout(xaxis = list(title = "", side = "top", categoryorder = "array", categoryarray = traits),
+         yaxis = list(title = "", categoryorder = "array", categoryarray = prof_sorts[[1]]$order,
+                      tickvals = prof_sorts[[1]]$order, ticktext = prof_sorts[[1]]$labels),
+         margin = list(t = 190),
+         shapes = list(list(type = "line", xref = "x", yref = "paper", x0 = 4.5, x1 = 4.5, y0 = 0, y1 = 1,
+                            line = list(color = pal[["navy"]], width = 1.5))),
+         updatemenus = list(list(type = "dropdown", active = 0, buttons = prof_buttons,
+                                 x = 0, xanchor = "left", y = 1.42, yanchor = "bottom",
+                                 bgcolor = pal[["cream"]], bordercolor = pal[["brick"]],
+                                 font = list(color = pal[["navy"]]))),
+         annotations = c(cell_labels,
+                         list(list(text = "Sort by", x = 0, xref = "paper", xanchor = "right",
+                                   y = 1.42, yref = "paper", yanchor = "bottom", yshift = 4, xshift = -6,
+                                   showarrow = FALSE, font = list(family = head_font, color = pal[["brick"]])))))
+```
+
+<details class="gp-rules"><summary>Keyword rules for the flavour families</summary>
+
+```{r}
+#| label: profile-rules
+#| echo: false
+flavour_rules |>
+  mutate(pattern = pattern |> str_replace_all(fixed("\\w*"), "…") |> str_replace_all(fixed("?"), "") |>
+           str_replace_all(fixed("|"), ", ")) |>
+  knitr::kable(col.names = c("Family", "Words matched (in the pie name or notes)"))
+```
+
+</details>
+
+## Who bakes the best pies?
+
+Every dot is one pie. Use **Sort by** to order bakers by median (the default), mean, best pie, worst pie, number of pies or wins. The sorted value appears next to each name, and for the score-based options a pie marks it on the chart.
 
 ::: {.panel-tabset}
 
@@ -717,137 +848,6 @@ tt |>
 
 :::
 
-## What does each baker usually make?
-
-Each row is a baker and each column a trait; the cell shows what share of their pies had it (every pie they've brought, including meeting 1). Use **Sort by** to order bakers by how often they make any one trait (savory first); that share appears next to each name. Hover for counts and for how that baker scores with and without the trait. Savory, crust, filling and gluten-free come from the sheet; hand pies and the flavour families are tagged from each pie's name and notes using the keyword rules below the chart.
-
-```{r}
-#| label: profile
-#| fig-height: 7
-# Flavour families, tagged by whole-word keyword matches in the pie's name and notes
-flavour_rules <- tribble(
-  ~trait,      ~pattern,
-  "Chocolate", "chocolate|cocoa|brownie|ganache|oreo|fudge|s'?mores",
-  "Fruit",     "berry|berries|blueberr\\w*|strawberr\\w*|raspberr\\w*|blackberr\\w*|cherr\\w*|apple|pear|peach\\w*|mango|papaya|plum\\w*|fig|apricot|dates?|banana\\w*|jam|marmalade|fruit",
-  "Citrus",    "lemon|lime|orange|yuzu|tangelo|citrus|marmalade|key lime",
-  "Nut",       "pecan|pistachio\\w*|almond\\w*|hazelnut|walnut\\w*|peanut|macadamia|nuts?",
-  "Cheese",    "cheese\\w*|ricotta|gruyere|parmes\\w*|brie|mozz\\w*|cheddar|mascarpone|marscapone|feta|provolone|asiago",
-  "Meat",      "beef|chicken|pork|pepperoni|hot ?dogs?|bbq|prosciutto|proscuitto|brissola|bresaola|burger|sausage|bacon",
-  "Veg",       "spinach|tomato\\w*|onions?|mushrooms?|potato\\w*|eggplant|zucchini|leeks?|cabbage|carrots?|pumpkin|peas|cauliflower|shallots?|peppers?"
-)
-tag <- function(text, pattern) str_detect(str_to_lower(coalesce(text, "")), regex(paste0("\\b(", pattern, ")\\b")))
-
-all_pies <- pies |>
-  filter(mtg %in% completed) |>
-  mutate(text = paste(pie, notes),
-         Savory = norm(pie) %in% norm(savory_pies),
-         `Homemade crust` = diy_crust, `Homemade filling` = diy_filling, `Gluten-free` = gf,
-         `Hand pies` = str_detect(pie, regex("hand pie|empanada|samsa|piroshki", ignore_case = TRUE)))
-for (i in seq_len(nrow(flavour_rules))) {
-  all_pies[[flavour_rules$trait[i]]] <- tag(all_pies$text, flavour_rules$pattern[i])
-}
-traits <- c("Savory", "Homemade crust", "Homemade filling", "Gluten-free", "Hand pies", flavour_rules$trait)
-
-prof <- all_pies |>
-  select(pie_id, member, pie, all_of(traits)) |>
-  pivot_longer(all_of(traits), names_to = "trait", values_to = "has") |>
-  left_join(select(pie_scores, pie_id, index), by = "pie_id") |>
-  group_by(member, trait) |>
-  summarise(n = n(), k = sum(has), share = mean(has),
-            with = mean(index[has], na.rm = TRUE), without = mean(index[!has], na.rm = TRUE),
-            examples = paste(head(pie[has], 3), collapse = ", "), .groups = "drop") |>
-  mutate(across(c(with, without), ~ if_else(is.nan(.x), NA_real_, .x)))
-
-prof_rows <- person |> arrange(median, mean) |> pull(member)   # highest median at the top
-prof <- prof |> filter(member %in% prof_rows)
-zm <- prof |> select(member, trait, share) |>
-  pivot_wider(names_from = trait, values_from = share) |>
-  slice(match(prof_rows, member))
-hover_txt <- prof |>
-  mutate(t = paste0("<b>", member, "</b> · ", trait,
-                    "<br>", k, " of ", n, " pies (", scales::percent(share, 1), ")",
-                    if_else(examples == "", "", paste0("<br>e.g. ", examples)),
-                    "<br>Average index with: ", if_else(is.na(with), "–", sprintf("%.2f", with)),
-                    " · without: ", if_else(is.na(without), "–", sprintf("%.2f", without)))) |>
-  select(member, trait, t) |>
-  pivot_wider(names_from = trait, values_from = t) |>
-  slice(match(prof_rows, member))
-
-z <- as.matrix(zm[, traits]); tx <- as.matrix(hover_txt[, traits])
-
-# Cell labels: pick cream or navy, whichever has more contrast (WCAG ratio)
-# against the cell's actual colour, so text stays readable as cells get redder
-prof_scale <- list(c(0, pal[["cream"]]), c(0.35, pal[["gold"]]), c(1, pal[["brick"]]))
-label_colour <- function(v, scale) {
-  stops <- as.numeric(map_chr(scale, 1)); cols <- map_chr(scale, 2)
-  ramp <- function(x) {
-    i <- findInterval(x, stops, rightmost.closed = TRUE); i <- pmin(pmax(i, 1), length(stops) - 1)
-    t <- (x - stops[i]) / (stops[i + 1] - stops[i])
-    a <- t(col2rgb(cols[i])); b <- t(col2rgb(cols[i + 1]))
-    (a + (b - a) * t) / 255
-  }
-  lum <- function(rgb) {
-    lin <- ifelse(rgb <= 0.03928, rgb / 12.92, ((rgb + 0.055) / 1.055)^2.4)
-    as.vector(lin %*% c(0.2126, 0.7152, 0.0722))
-  }
-  ratio <- function(l1, l2) (pmax(l1, l2) + 0.05) / (pmin(l1, l2) + 0.05)
-  cell <- lum(ramp(pmin(pmax(coalesce(v, 0), 0), 1)))
-  dark <- lum(t(col2rgb(pal[["navy"]])) / 255); light <- lum(t(col2rgb(pal[["cream"]])) / 255)
-  if_else(ratio(cell, light) > ratio(cell, dark), pal[["cream"]], pal[["navy"]])
-}
-
-# Sort options: the share of pies with each trait (ties broken by median score).
-# Plotly lists the first category at the bottom, so each order runs low-to-high.
-prof_sorts <- c(
-  map(traits, \(tr) {
-    d <- prof |> filter(trait == tr) |> left_join(select(person, member, median), by = "member") |>
-      arrange(share, median)
-    list(label = tr, order = d$member,
-         value = function(m) scales::percent(d$share[match(m, d$member)], 1))
-  })
-)
-# One annotation per cell, so each label can have its own colour
-cell_labels <- pmap(list(rep(traits, each = length(prof_rows)), rep(prof_rows, times = length(traits)),
-                         as.vector(z)), \(tr, who, v) list(
-  x = tr, y = who, text = scales::percent(v, 1), showarrow = FALSE,
-  font = list(size = 10, color = label_colour(v, prof_scale))))
-prof_sorts <- map(prof_sorts, \(o) c(o, list(labels = paste0(o$order, " (", o$value(o$order), ")"))))
-prof_buttons <- map(prof_sorts, \(o) list(
-  method = "relayout", label = o$label,
-  args = list(list(yaxis.categoryarray = o$order, yaxis.tickvals = o$order, yaxis.ticktext = o$labels))))
-plot_ly(x = traits, y = prof_rows, z = z, text = tx, hoverinfo = "text", type = "heatmap",
-        colorscale = prof_scale,
-        zmin = 0, zmax = 1, xgap = 2, ygap = 2,
-        colorbar = list(title = "Share of<br>their pies", tickformat = ".0%")) |>
-  layout(xaxis = list(title = "", side = "top", categoryorder = "array", categoryarray = traits),
-         yaxis = list(title = "", categoryorder = "array", categoryarray = prof_sorts[[1]]$order,
-                      tickvals = prof_sorts[[1]]$order, ticktext = prof_sorts[[1]]$labels),
-         margin = list(t = 190),
-         shapes = list(list(type = "line", xref = "x", yref = "paper", x0 = 4.5, x1 = 4.5, y0 = 0, y1 = 1,
-                            line = list(color = pal[["navy"]], width = 1.5))),
-         updatemenus = list(list(type = "dropdown", active = 0, buttons = prof_buttons,
-                                 x = 0, xanchor = "left", y = 1.42, yanchor = "bottom",
-                                 bgcolor = pal[["cream"]], bordercolor = pal[["brick"]],
-                                 font = list(color = pal[["navy"]]))),
-         annotations = c(cell_labels,
-                         list(list(text = "Sort by", x = 0, xref = "paper", xanchor = "right",
-                                   y = 1.42, yref = "paper", yanchor = "bottom", yshift = 4, xshift = -6,
-                                   showarrow = FALSE, font = list(family = head_font, color = pal[["brick"]])))))
-```
-
-<details class="gp-rules"><summary>Keyword rules for the flavour families</summary>
-
-```{r}
-#| label: profile-rules
-#| echo: false
-flavour_rules |>
-  mutate(pattern = pattern |> str_replace_all(fixed("\\w*"), "…") |> str_replace_all(fixed("?"), "") |>
-           str_replace_all(fixed("|"), ", ")) |>
-  knitr::kable(col.names = c("Family", "Words matched (in the pie name or notes)"))
-```
-
-</details>
-
 ## How has everyone finished at every meeting?
 
 Finish percentile for every baker at every voted meeting: 100% is the winner, 0% is last. Blank means the baker didn't bring a pie (or the meeting had no vote). Where someone brought two pies, the better one is shown. ★ marks a win. Bakers are ordered by their median score, highest first.
@@ -886,17 +886,16 @@ What the pies themselves have in common: the ingredients and styles that score w
 
 ## Does what goes into a pie matter?
 
-The Pies tab records homemade crust, homemade filling and gluten-free; sweet vs. savory is classified by hand (the `savory_pies` list, shown in the appendix code), and hand pies are spotted by name. For each attribute, the bars compare the average index of pies that have it with pies that don't. The thin lines are 95% intervals, and the dotted line marks 1.0, an average pie.
+The same twelve traits as [What does each baker usually make?](#what-does-each-baker-usually-make): what the sheet records, plus hand pies and the flavour families tagged from names and notes. For each trait, the bars compare the average index of pies that have it with pies that don't. The thin lines are 95% intervals, and the dotted line marks 1.0, an average pie.
 
 ```{r}
 #| label: attributes
-attr_df <- pie_scores |>
-  mutate(hand_pie = str_detect(pie, regex("hand pie|empanada|samsa|piroshki", ignore_case = TRUE)))
+# Same twelve traits as "What does each baker usually make?", for every voted pie
+attr_df <- pie_scores |> select(pie_id, index) |>
+  inner_join(select(all_pies, pie_id, all_of(traits)), by = "pie_id")
 
 attr_long <- attr_df |>
-  select(pie_id, index, Savory = savory, `Homemade crust` = diy_crust,
-         `Homemade filling` = diy_filling, `Gluten-free` = gf, `Hand pies` = hand_pie) |>
-  pivot_longer(-c(pie_id, index), names_to = "attribute", values_to = "has")
+  pivot_longer(all_of(traits), names_to = "attribute", values_to = "has")
 
 attr_means <- attr_long |>
   mutate(group = factor(if_else(has, "With", "Without"), c("With", "Without"))) |>
@@ -911,7 +910,7 @@ attr_means <- attr_long |>
 
 ```{r}
 #| label: attr-model
-#| fig-height: 6.6
+#| fig-height: 13.1
 # One trace per group, so each bar gets its own error bar (plotly doesn't split
 # error arrays by colour)
 p <- plot_ly()
@@ -931,9 +930,9 @@ p |>
   # Sized so each bar is about as thick as the ballot-ranking bars (~19px)
   layout(barmode = "group", bargap = 0.35, bargroupgap = 0.15,
          yaxis = list(title = "", categoryorder = "array",
-                      categoryarray = rev(sort(unique(attr_means$attribute)))),
+                      categoryarray = rev(traits)),
          xaxis = list(title = "Average index"),
-         shapes = list(vline(1)), legend = list(orientation = "h", y = -0.2, traceorder = "reversed"))
+         shapes = list(vline(1)), legend = list(orientation = "h", y = -0.07, traceorder = "reversed"))
 ```
 
 ### Table
@@ -954,7 +953,7 @@ at |>
 
 :::
 
-With about `r nrow(attr_df)` pies, where the two intervals overlap heavily the data can't tell the difference from luck. Watch the small groups: only a handful of pies skipped a homemade filling or were hand pies, so those bars are especially uncertain.
+With about `r nrow(attr_df)` pies, where the two intervals overlap heavily the data can't tell the difference from luck. Watch the small groups: only a handful of pies skipped a homemade filling, were hand pies or were chocolate, so those bars are especially uncertain.
 
 ## Did sweet or savory pies win the day?
 
