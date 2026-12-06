@@ -775,6 +775,27 @@ hover_txt <- prof |>
 
 z <- as.matrix(zm[, traits]); tx <- as.matrix(hover_txt[, traits])
 
+# Cell labels: pick cream or navy, whichever has more contrast (WCAG ratio)
+# against the cell's actual colour, so text stays readable as cells get redder
+prof_scale <- list(c(0, pal[["cream"]]), c(0.35, pal[["gold"]]), c(1, pal[["brick"]]))
+label_colour <- function(v, scale) {
+  stops <- as.numeric(map_chr(scale, 1)); cols <- map_chr(scale, 2)
+  ramp <- function(x) {
+    i <- findInterval(x, stops, rightmost.closed = TRUE); i <- pmin(pmax(i, 1), length(stops) - 1)
+    t <- (x - stops[i]) / (stops[i + 1] - stops[i])
+    a <- t(col2rgb(cols[i])); b <- t(col2rgb(cols[i + 1]))
+    (a + (b - a) * t) / 255
+  }
+  lum <- function(rgb) {
+    lin <- ifelse(rgb <= 0.03928, rgb / 12.92, ((rgb + 0.055) / 1.055)^2.4)
+    as.vector(lin %*% c(0.2126, 0.7152, 0.0722))
+  }
+  ratio <- function(l1, l2) (pmax(l1, l2) + 0.05) / (pmin(l1, l2) + 0.05)
+  cell <- lum(ramp(pmin(pmax(coalesce(v, 0), 0), 1)))
+  dark <- lum(t(col2rgb(pal[["navy"]])) / 255); light <- lum(t(col2rgb(pal[["cream"]])) / 255)
+  if_else(ratio(cell, light) > ratio(cell, dark), pal[["cream"]], pal[["navy"]])
+}
+
 # Sort options: median score (default) or the share of pies with any trait.
 # Plotly lists the first category at the bottom, so each order runs low-to-high.
 med <- set_names(person$median, person$member)
@@ -789,17 +810,19 @@ prof_sorts <- c(
          value = function(m) scales::percent(d$share[match(m, d$member)], 1))
   })
 )
+# One annotation per cell, so each label can have its own colour
+cell_labels <- pmap(list(rep(traits, each = length(prof_rows)), rep(prof_rows, times = length(traits)),
+                         as.vector(z)), \(tr, who, v) list(
+  x = tr, y = who, text = scales::percent(v, 1), showarrow = FALSE,
+  font = list(size = 10, color = label_colour(v, prof_scale))))
 prof_sorts <- map(prof_sorts, \(o) c(o, list(labels = paste0(o$order, " (", o$value(o$order), ")"))))
 prof_buttons <- map(prof_sorts, \(o) list(
   method = "relayout", label = o$label,
   args = list(list(yaxis.categoryarray = o$order, yaxis.tickvals = o$order, yaxis.ticktext = o$labels))))
 plot_ly(x = traits, y = prof_rows, z = z, text = tx, hoverinfo = "text", type = "heatmap",
-        colorscale = list(c(0, pal[["cream"]]), c(0.35, pal[["gold"]]), c(1, pal[["brick"]])),
+        colorscale = prof_scale,
         zmin = 0, zmax = 1, xgap = 2, ygap = 2,
         colorbar = list(title = "Share of<br>their pies", tickformat = ".0%")) |>
-  add_annotations(x = rep(traits, each = length(prof_rows)), y = rep(prof_rows, times = length(traits)),
-                  text = scales::percent(as.vector(z), 1), showarrow = FALSE,
-                  font = list(size = 10, color = if_else(as.vector(z) > 0.6, pal[["cream"]], pal[["navy"]]))) |>
   layout(xaxis = list(title = "", side = "top", categoryorder = "array", categoryarray = traits),
          yaxis = list(title = "", categoryorder = "array", categoryarray = prof_rows,
                       tickvals = prof_sorts[[1]]$order, ticktext = prof_sorts[[1]]$labels),
@@ -810,9 +833,10 @@ plot_ly(x = traits, y = prof_rows, z = z, text = tx, hoverinfo = "text", type = 
                                  x = 0, xanchor = "left", y = 1.42, yanchor = "bottom",
                                  bgcolor = pal[["cream"]], bordercolor = pal[["brick"]],
                                  font = list(color = pal[["navy"]]))),
-         annotations = list(list(text = "Sort by", x = 0, xref = "paper", xanchor = "right",
-                                 y = 1.42, yref = "paper", yanchor = "bottom", yshift = 4, xshift = -6,
-                                 showarrow = FALSE, font = list(family = head_font, color = pal[["brick"]]))))
+         annotations = c(cell_labels,
+                         list(list(text = "Sort by", x = 0, xref = "paper", xanchor = "right",
+                                   y = 1.42, yref = "paper", yanchor = "bottom", yshift = 4, xshift = -6,
+                                   showarrow = FALSE, font = list(family = head_font, color = pal[["brick"]])))))
 ```
 
 <details class="gp-rules"><summary>Keyword rules for the flavour families</summary>
