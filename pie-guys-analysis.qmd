@@ -719,7 +719,7 @@ tt |>
 
 ## What does each baker usually make?
 
-Each row is a baker and each column a trait; the cell shows what share of their pies had it (every pie they've brought, including meeting 1). Use **Sort by** to order bakers by median score (the default) or by how often they make any one trait; the value appears next to each name. Hover for counts and for how that baker scores with and without the trait. Savory, crust, filling and gluten-free come from the sheet; hand pies and the flavour families are tagged from each pie's name and notes using the keyword rules below the chart.
+Each row is a baker and each column a trait; the cell shows what share of their pies had it (every pie they've brought, including meeting 1). Use **Sort by** to order bakers by how often they make any one trait (savory first); that share appears next to each name. Hover for counts and for how that baker scores with and without the trait. Savory, crust, filling and gluten-free come from the sheet; hand pies and the flavour families are tagged from each pie's name and notes using the keyword rules below the chart.
 
 ```{r}
 #| label: profile
@@ -796,13 +796,9 @@ label_colour <- function(v, scale) {
   if_else(ratio(cell, light) > ratio(cell, dark), pal[["cream"]], pal[["navy"]])
 }
 
-# Sort options: median score (default) or the share of pies with any trait.
+# Sort options: the share of pies with each trait (ties broken by median score).
 # Plotly lists the first category at the bottom, so each order runs low-to-high.
-med <- set_names(person$median, person$member)
 prof_sorts <- c(
-  list(list(label = "Median score",
-            order = person |> arrange(median, mean) |> pull(member),
-            value = function(m) sprintf("%.2f", med[m]))),
   map(traits, \(tr) {
     d <- prof |> filter(trait == tr) |> left_join(select(person, member, median), by = "member") |>
       arrange(share, median)
@@ -824,7 +820,7 @@ plot_ly(x = traits, y = prof_rows, z = z, text = tx, hoverinfo = "text", type = 
         zmin = 0, zmax = 1, xgap = 2, ygap = 2,
         colorbar = list(title = "Share of<br>their pies", tickformat = ".0%")) |>
   layout(xaxis = list(title = "", side = "top", categoryorder = "array", categoryarray = traits),
-         yaxis = list(title = "", categoryorder = "array", categoryarray = prof_rows,
+         yaxis = list(title = "", categoryorder = "array", categoryarray = prof_sorts[[1]]$order,
                       tickvals = prof_sorts[[1]]$order, ticktext = prof_sorts[[1]]$labels),
          margin = list(t = 190),
          shapes = list(list(type = "line", xref = "x", yref = "paper", x0 = 4.5, x1 = 4.5, y0 = 0, y1 = 1,
