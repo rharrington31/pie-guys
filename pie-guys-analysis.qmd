@@ -670,7 +670,7 @@ td <- pie_scores |> filter(member %in% trend_people)
 slopes <- td |> group_by(member) |>
   summarise(slope = coef(lm(index ~ mtg))[["mtg"]], .groups = "drop") |>
   arrange(desc(slope)) |>
-  mutate(panel = paste0(member, "\n", sprintf("%+.2f", slope), " per meeting"))
+  mutate(panel = paste0("<b>", member, "</b><br>", sprintf("%+.2f", slope), " per meeting"))
 td <- td |> left_join(select(slopes, member, panel), by = "member") |>
   mutate(panel = factor(panel, slopes$panel))
 ```
@@ -681,7 +681,7 @@ td <- td |> left_join(select(slopes, member, panel), by = "member") |>
 
 ```{r}
 #| label: trend
-#| fig-height: 8
+#| fig-height: 9
 g <- ggplot(td, aes(mtg, index, text = hover)) +
   geom_hline(yintercept = 1, linetype = "dotted", colour = pal[["grey"]]) +
   geom_smooth(aes(group = member), method = "lm", se = FALSE, colour = pal[["brick"]], linewidth = 0.8) +
@@ -690,8 +690,8 @@ g <- ggplot(td, aes(mtg, index, text = hover)) +
   facet_wrap(~panel, ncol = 4) +
   labs(x = "Meeting", y = "Index") +
   theme_minimal(base_size = 11, base_family = "Libre Franklin") +
-  theme(legend.position = "bottom", strip.text = element_text(family = "Fraunces", face = "bold", size = 10),
-        panel.spacing.y = unit(1.2, "lines"),
+  theme(legend.position = "bottom", strip.text = element_text(family = "Fraunces", face = "plain", size = 10),
+        panel.spacing.y = unit(2.6, "lines"),
         panel.grid = element_line(colour = pal[["crust"]]))
 ggplotly(g, tooltip = "text") |>
   layout(legend = list(orientation = "h", x = 0, xanchor = "left", y = -0.1, entrywidth = 140),
