@@ -1,0 +1,1332 @@
+---
+title: "Guys & Pies: World's Best Pie analysis"
+format:
+  html:
+    toc: true
+    toc-location: left
+    toc-depth: 2
+    code-fold: true
+    code-summary: "Show code"
+    embed-resources: true
+    theme: [cosmo, brand.scss]
+    include-before-body: _masthead.html
+    fig-width: 9
+execute:
+  warning: false
+  message: false
+---
+
+```{r}
+#| label: setup
+library(tidyverse)
+library(googlesheets4)
+library(plotly)
+library(DT)
+library(broom)
+
+pie_db_id <- "1E5Gjp5AGwnQZwBhbtzSxUV-1Xzmg2m3CM21MDp4BtHs"  # Pie DB
+votes_id  <- "1yI-b0RRTeI3rKStYS4kROWk6-56d7fsMiY6O5swsdW0"  # Voting record
+
+# Guys & Pies brand palette. Brick is the highlight (winners, ranked choice,
+# "up"); navy is the base series; gold is the third colour; warm grey is
+# reserved for neutral/catch-all marks.
+pal <- c(brick = "#A8402F", navy = "#1C2742", gold = "#D9A441", rim = "#C65A4B",
+         cream = "#F5EEDF", crust = "#EADFC8", grey = "#9C9488")
+brand_font <- "Libre Franklin, Helvetica Neue, Arial, sans-serif"
+head_font  <- "Fraunces, Georgia, serif"
+
+# Every plotly chart gets the brand fonts and background when it prints.
+brand_plotly <- function(p) {
+  p |>
+    layout(font = list(family = brand_font, color = pal[["navy"]], size = 13),
+           paper_bgcolor = "rgba(0,0,0,0)", plot_bgcolor = "rgba(0,0,0,0)",
+           colorway = unname(pal[c("brick", "navy", "gold", "rim")]),
+           hoverlabel = list(font = list(family = brand_font), bgcolor = pal[["cream"]],
+                             bordercolor = pal[["navy"]]),
+           xaxis = list(gridcolor = pal[["crust"]], linecolor = pal[["grey"]], zerolinecolor = pal[["crust"]]),
+           yaxis = list(gridcolor = pal[["crust"]], linecolor = pal[["grey"]], zerolinecolor = pal[["crust"]])) |>
+    config(displaylogo = FALSE)
+}
+registerS3method("knit_print", "plotly", function(x, ...) {
+  x <- brand_plotly(x)
+  NextMethod()
+}, envir = asNamespace("knitr"))
+
+# A pie-shaped marker, after the seal's scalloped plate rim: a semi-transparent
+# brick filling, a darker scalloped edge and striations around the rim.
+# Returned as a data URI so plotly can place it as an image.
+pie_marker <- function(fill = pal[["brick"]], edge = "#6E2519", cream = pal[["cream"]], scallops = 16) {
+  th <- seq(0, 2 * pi, length.out = 361)
+  r  <- 45 + 3.2 * cos(scallops * th)
+  rim <- paste0("M", paste(sprintf("%.2f,%.2f", 50 + r * cos(th), 50 + r * sin(th)), collapse = " L"), "Z")
+  tk <- seq(0, 2 * pi, length.out = 25)[-25]
+  ticks <- paste(sprintf('<line x1="%.2f" y1="%.2f" x2="%.2f" y2="%.2f"/>',
+                         50 + 31 * cos(tk), 50 + 31 * sin(tk), 50 + 40 * cos(tk), 50 + 40 * sin(tk)),
+                 collapse = "")
+  svg <- paste0(
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">',
+    '<path d="', rim, '" fill="', fill, '" fill-opacity="0.7" stroke="', edge,
+    '" stroke-width="4" stroke-linejoin="round"/>',
+    '<g stroke="', edge, '" stroke-width="4" stroke-linecap="round" opacity="0.85">', ticks, '</g>',
+    '</svg>')
+  paste0("data:image/svg+xml;base64,", base64enc::base64encode(charToRaw(svg)))
+}
+pie_img <- pie_marker()
+
+# Scatter of pie markers. Plotly can't use custom marker shapes, so the pies are
+# layout images in data coordinates; invisible markers underneath carry the
+# hover text and labels. `px` is each pie's diameter in pixels at the default
+# plot size; axis ranges are fixed so the pies stay round.
+pie_scatter <- function(df, x, y, px, label, hover, xr, yr, plot_w = 680, plot_h = 330) {
+  xs <- diff(xr) / plot_w; ys <- diff(yr) / plot_h
+  imgs <- pmap(list(df[[x]], df[[y]], px), \(xx, yy, p) list(
+    source = pie_img, xref = "x", yref = "y", x = xx, y = yy,
+    sizex = p * xs, sizey = p * ys, xanchor = "center", yanchor = "middle",
+    sizing = "contain", layer = "above"))
+  # Greedy label placement: try above, below, right, left (and diagonals) of
+  # each pie, in pixels, and keep the first spot that clears other labels and pies
+  xv <- df[[x]]; yv <- df[[y]]; lab <- df[[label]]
+  px_x <- (xv - xr[1]) / xs; px_y <- (yv - yr[1]) / ys; rad <- px / 2
+  box <- function(cx, cy, w, h) c(cx - w / 2, cx + w / 2, cy - h / 2, cy + h / 2)
+  hits <- function(a, b) a[1] < b[2] && a[2] > b[1] && a[3] < b[4] && a[4] > b[3]
+  pie_boxes <- map(seq_along(xv), \(i) box(px_x[i], px_y[i], px[i], px[i]))
+  placed <- list(); shifts <- vector("list", length(xv))
+  for (i in order(-yv)) {
+    w <- nchar(lab[i]) * 6.3 + 4; h <- 15; r <- rad[i]
+    cand <- list(c(0, r + 9), c(0, -r - 9), c(r + 4 + w / 2, 0), c(-r - 4 - w / 2, 0),
+                 c(r / 2 + w / 2, r + 9), c(-r / 2 - w / 2, r + 9),
+                 c(r / 2 + w / 2, -r - 9), c(-r / 2 - w / 2, -r - 9), c(0, r + 24))
+    pick <- cand[[1]]
+    for (cnd in cand) {
+      b <- box(px_x[i] + cnd[1], px_y[i] + cnd[2], w, h)
+      clash <- any(map_lgl(placed, \(p) hits(b, p))) ||
+        any(map_lgl(seq_along(pie_boxes)[-i], \(j) hits(b, pie_boxes[[j]])))
+      if (!clash) { pick <- cnd; break }
+    }
+    shifts[[i]] <- pick
+    placed[[length(placed) + 1]] <- box(px_x[i] + pick[1], px_y[i] + pick[2], w, h)
+  }
+  labels <- map(seq_along(xv), \(i) list(x = xv[i], y = yv[i], text = lab[i], showarrow = FALSE,
+                                          xshift = shifts[[i]][1], yshift = shifts[[i]][2],
+                                          font = list(size = 11)))
+  plot_ly(x = xv, y = yv, type = "scatter", mode = "markers",
+          marker = list(size = px, opacity = 0), hovertext = hover, hoverinfo = "text") |>
+    layout(images = imgs, annotations = labels,
+           xaxis = list(range = xr, zeroline = FALSE),
+           yaxis = list(range = yr, zeroline = FALSE))
+}
+
+# Both sheets are link-shared, so try an anonymous read first and fall back
+# to your Google login (a browser window opens the first time).
+gs4_deauth()
+if (inherits(try(gs4_get(pie_db_id), silent = TRUE), "try-error")) gs4_auth()
+
+norm <- function(x) str_to_lower(str_replace_all(x, "[^A-Za-z0-9]", ""))
+vline <- function(x, color = pal[["grey"]]) {
+  list(type = "line", x0 = x, x1 = x, yref = "paper", y0 = 0, y1 = 1,
+       line = list(color = color, dash = "dot", width = 1))
+}
+hline <- function(y, color = pal[["grey"]]) {
+  list(type = "line", y0 = y, y1 = y, xref = "paper", x0 = 0, x1 = 1,
+       line = list(color = color, dash = "dot", width = 1))
+}
+dt <- function(df, ..., bars = NULL) {
+  datatable(df, rownames = FALSE, escape = TRUE,
+            options = list(pageLength = 20, dom = "ftip", columnDefs = bars, scrollX = TRUE,
+                           autoWidth = FALSE), ...)
+}
+
+# In-cell bars for DT tables. Columns that share a `group` share one scale, so
+# their bars compare directly. `ref` draws a thin marker (e.g. 1.0 = average).
+# Sorting and searching still use the underlying numbers.
+bar_cols <- function(df, cols, color = pal[["brick"]], max = NULL, ref = NULL, digits = 2,
+                     pct = FALSE, diverging = FALSE, color_neg = pal[["navy"]]) {
+  idx <- match(cols, names(df)) - 1  # DT columns are 0-based without row names
+  vals <- unlist(df[cols])
+  mx <- max %||% max(abs(vals), na.rm = TRUE)
+  # Diverging bars grow left (negative) or right (positive) from a centre line
+  ref_pos <- if (diverging) 50 else if (!is.null(ref)) 100 * ref / mx else NA
+  js <- "function(data, type) {
+    if (type !== 'display' || data === null || data === '' || isNaN(Number(data))) return data;
+    var v = Number(data), left = 0, w, col = 'COLOR';
+    if (DIVERGING) {
+      w = Math.min(50, 50 * Math.abs(v) / MAX);
+      left = v >= 0 ? 50 : 50 - w;
+      col = v >= 0 ? 'COLOR' : 'NEGCOLOR';
+    } else {
+      w = Math.max(0, Math.min(100, 100 * v / MAX));
+    }
+    var txt = PCT ? (100 * v).toFixed(DIGITS) + '%' : v.toFixed(DIGITS);
+    return '<div class=\"cellbar\"><span class=\"cellbar-track\">' +
+      '<span class=\"cellbar-fill\" style=\"left:' + left + '%;width:' + w + '%;background:' + col + '\"></span>' +
+      REF + '</span><span class=\"cellbar-num\">' + txt + '</span></div>';
+  }"
+  js <- js |>
+    str_replace_all(fixed("NEGCOLOR"), color_neg) |>
+    str_replace_all(fixed("COLOR"), color) |>
+    str_replace_all(fixed("DIVERGING"), tolower(diverging)) |>
+    str_replace_all(fixed("PCT"), tolower(pct)) |>
+    str_replace_all(fixed("MAX"), format(mx, scientific = FALSE)) |>
+    str_replace_all(fixed("DIGITS"), as.character(digits)) |>
+    str_replace_all(fixed("REF"), if (is.na(ref_pos)) "''" else
+      sprintf("'<span class=\"cellbar-ref\" style=\"left:%.2f%%\"></span>'", ref_pos))
+  list(list(targets = idx, className = "dt-cellbar", render = DT::JS(js)))
+}
+```
+
+Every chart here is built live from the club's two Google Sheets. Pies are compared using an **index** where **1.0 is an average pie for its meeting** and 2.0 is twice its fair share; see [How are pies scored?](#how-are-pies-scored) in the appendix for the details and links to the data.
+
+```{r}
+#| label: load
+#| echo: false
+meetings <- read_sheet(pie_db_id, sheet = "Meetings", col_types = "c") |>
+  janitor::clean_names() |>
+  rename(wbp = starts_with("voted")) |>
+  mutate(meeting = as.integer(meeting), date = mdy(date, quiet = TRUE),
+         invitational = invitational == "TRUE")
+
+pies <- read_sheet(pie_db_id, sheet = "Pies", col_types = "c") |>
+  janitor::clean_names() |>
+  rename(gf = starts_with("gluten"), wbp_winner = matches("best_pie")) |>
+  filter(!is.na(mtg), !is.na(member)) |>
+  mutate(mtg = as.integer(mtg), date = mdy(date, quiet = TRUE),
+         across(c(diy_crust, diy_filling, gf, wbp_winner), ~ coalesce(.x == "TRUE", FALSE)),
+         pie_id = row_number()) |>
+  group_by(mtg) |> mutate(n_pies = n()) |> ungroup()
+
+completed <- meetings |> filter(status == "Completed") |> pull(meeting)
+
+# Ranked-choice ballots: one tab per meeting ("Meeting N")
+rcv_mtgs <- sheet_names(votes_id) |>
+  str_subset("^Meeting \\d+$") |> str_extract("\\d+") |> as.integer() |> sort()
+rcv_mtgs <- intersect(rcv_mtgs, completed)
+
+# Ballot headers don't always match the Pies tab exactly ("Beef & Ale" vs
+# "Beef & Ale Hand Pies", "Vatrushki" vs "Vatruski"), so match on a
+# normalized name, then a prefix, then the closest spelling.
+match_pie <- function(ballot_names, mtg_pies) {
+  nb <- norm(ballot_names); np <- norm(mtg_pies$pie)
+  map_int(nb, \(b) {
+    hit <- which(np == b)
+    if (length(hit) != 1) hit <- which(str_starts(np, fixed(b)) | str_starts(b, fixed(np)))
+    if (length(hit) != 1) {
+      d <- adist(b, np)[1, ]
+      if (min(d) > 3) return(NA_integer_)
+      hit <- which.min(d)
+    }
+    mtg_pies$pie_id[hit]
+  })
+}
+
+read_ballots <- function(m) {
+  raw <- range_read(votes_id, sheet = paste("Meeting", m), col_names = FALSE,
+                    col_types = "c", .name_repair = "minimal")
+  names(raw) <- paste0("c", seq_along(raw))
+  hdr <- as.character(unlist(raw[1, ]))
+  keep <- which(!is.na(hdr) & seq_along(hdr) > 1)
+  rows <- which(str_detect(coalesce(raw$c1, ""), "^Ballot"))
+  ids  <- match_pie(hdr[keep], filter(pies, mtg == m))
+  if (anyNA(ids)) warning("Meeting ", m, ": no pie match for ", paste(hdr[keep][is.na(ids)], collapse = ", "))
+  map_dfr(seq_along(keep), \(k) tibble(
+    mtg = m, ballot = paste0(m, "-", raw$c1[rows]),
+    pie_id = ids[k], rank = suppressWarnings(as.integer(raw[[keep[k]]][rows]))
+  )) |> filter(!is.na(rank), !is.na(pie_id))
+}
+
+ballots <- map_dfr(rcv_mtgs, read_ballots)
+
+pre_mtgs <- pies |>
+  filter(mtg %in% completed, !mtg %in% rcv_mtgs, str_detect(coalesce(wbp_votes, ""), "^\\d+$")) |>
+  distinct(mtg) |> pull(mtg)
+```
+
+```{r}
+#| label: rcv-engine
+#| echo: false
+# Instant runoff, following the club's README: a pie wins with >= 50% of
+# live first choices. Otherwise every pie tied for fewest first choices is
+# eliminated, unless that would leave fewer than two, in which case total
+# support (1st + 2nd + 3rd mentions) breaks the tie.
+run_irv <- function(b, pie_ids) {
+  prefs <- b |> arrange(ballot, rank) |> group_by(ballot) |> summarise(p = list(pie_id))
+  prefs <- set_names(prefs$p, prefs$ballot)
+  sup <- set_names(rep(0L, length(pie_ids)), pie_ids)
+  s <- count(b, pie_id); sup[as.character(s$pie_id)] <- s$n
+  active <- pie_ids; r <- 1; rounds <- list(); flows <- list()
+  repeat {
+    cur <- map_int(prefs, \(x) { x <- x[x %in% active]; if (length(x)) x[1] else NA_integer_ })
+    fc <- map_int(active, \(p) sum(cur == p, na.rm = TRUE))
+    live <- sum(!is.na(cur))
+    rounds[[r]] <- tibble(round = r, pie_id = active, first = fc, share = fc / live,
+                          support = unname(sup[as.character(active)]))
+    flows[[r]] <- tibble(round = r, ballot = names(prefs), pie_id = cur)
+    lead <- order(-fc, -sup[as.character(active)])[1]
+    if (fc[lead] / live >= 0.5 || length(active) == 1) { winner <- active[lead]; break }
+    low <- active[fc == min(fc)]
+    if (length(active) - length(low) < 2) {
+      ls <- sup[as.character(low)]; low <- low[ls == min(ls)]
+      if (length(low) >= length(active)) low <- tail(low, 1)
+    }
+    active <- setdiff(active, low); r <- r + 1
+  }
+  rounds <- bind_rows(rounds)
+  standings <- rounds |> group_by(pie_id) |> slice_max(round, n = 1) |> ungroup() |>
+    mutate(is_winner = pie_id == winner,
+           key = is_winner * 1e9 + round * 1e6 + first * 1e3 + support,
+           place = min_rank(desc(key))) |>
+    select(pie_id, last_round = round, last_first = first, support, is_winner, place)
+  list(winner = winner, rounds = rounds, flows = bind_rows(flows), standings = standings)
+}
+
+condorcet_winner <- function(b, pie_ids) {
+  R <- b |> select(ballot, pie_id, rank) |>
+    pivot_wider(names_from = pie_id, values_from = rank) |> select(-ballot) |> as.matrix()
+  missing <- setdiff(as.character(pie_ids), colnames(R))
+  R <- cbind(R, matrix(NA, nrow(R), length(missing), dimnames = list(NULL, missing)))
+  R[is.na(R)] <- Inf  # unranked pies sit below every ranked pie
+  ids <- colnames(R)
+  beats <- outer(seq_along(ids), seq_along(ids), Vectorize(\(i, j) sum(R[, i] < R[, j])))
+  w <- which(map_lgl(seq_along(ids), \(i) all((beats[i, ] > beats[, i])[-i])))
+  if (length(w) == 1) as.integer(ids[w]) else NA_integer_
+}
+
+irv <- map(set_names(rcv_mtgs), \(m) run_irv(filter(ballots, mtg == m), pies$pie_id[pies$mtg == m]))
+```
+
+```{r}
+#| label: scores
+#| echo: false
+rcv_scores <- pies |> filter(mtg %in% rcv_mtgs) |>
+  left_join(ballots |> group_by(pie_id) |>
+              summarise(points = sum(4L - rank), first = sum(rank == 1), appearances = n()),
+            by = "pie_id") |>
+  mutate(across(c(points, first, appearances), ~ coalesce(.x, 0L))) |>
+  left_join(ballots |> group_by(mtg) |> summarise(n_ballots = n_distinct(ballot)), by = "mtg") |>
+  left_join(map_dfr(irv, "standings"), by = "pie_id") |>
+  group_by(mtg) |> mutate(index = points / sum(points) * n_pies) |> ungroup() |>
+  mutate(era = "Ranked choice")
+
+pre_scores <- pies |> filter(mtg %in% pre_mtgs) |>
+  mutate(points = as.integer(wbp_votes), first = points) |>
+  group_by(mtg) |>
+  mutate(index = points / sum(points) * n_pies, place = min_rank(desc(points)),
+         n_ballots = sum(points)) |>
+  ungroup() |> mutate(era = "Single vote")
+
+# Meeting date lookup for hover text, e.g. "Meeting 4 (Jun 28, 2025)"
+mdate <- set_names(paste0(format(meetings$date, "%b "), mday(meetings$date), format(meetings$date, ", %Y")),
+                   meetings$meeting)
+mlab <- function(m) paste0("Meeting ", m, " (", unname(mdate[as.character(m)]), ")")
+
+pie_scores <- bind_rows(pre_scores, rcv_scores) |>
+  mutate(finish_pct = 1 - (place - 1) / (n_pies - 1),
+         era = factor(era, c("Single vote", "Ranked choice")),
+         hover = glue::glue("<b>{pie}</b><br>{member}<br>{mlab(mtg)} · place {place} of {n_pies}<br>Index {round(index, 2)}"))
+
+# Sanity check: our IRV re-run should reproduce the official winners
+check <- tibble(mtg = rcv_mtgs, irv = map_int(irv, "winner")) |>
+  left_join(pies |> filter(wbp_winner) |> select(mtg, official = pie_id), by = "mtg")
+```
+
+
+```{r}
+#| label: shared
+#| echo: false
+pname <- set_names(pies$pie, pies$pie_id)
+
+# Sweet vs. savory isn't recorded in the sheet, so it is classified by hand.
+# Add new savory pies here after each meeting; anything not listed counts as sweet.
+savory_pies <- c(
+  "Spinach Goat Cheese Sundried Tomato Quiche", "Tomato Pie", "Spanakopita", "Eggplant Tomato",
+  "Beef Hand Pies", "Spinach Ricotta Torte", "Piroshki Hand Pies", "BBQ Pork", "Tex Mex", "Onion",
+  "Balsamic Mushroom Caramelized Onion Fig", "Savory Pumpkin", "French Onion Soup", "Chicken Pot Pie",
+  "Potato Pesto Pistachio", "Double Cheeseburger (GF)", "Spinach Leek Quiche", "PEMDAS Quiche",
+  "Beef & Ale Hand Pies", "Pepperoni Hot Honey", "Kedjenou Stew", "K'ok Samsa", "Group J",
+  "Pikachu Empanadas", "Corn Dog", "Sweet Potato Shepherd's", "Beef Wellington",
+  "Charcuterie Hand Pies", "Sun & Moon", "Onion Shallot Ricotta"
+)
+pie_scores <- pie_scores |> mutate(savory = norm(pie) %in% norm(savory_pies))
+```
+
+```{r}
+#| label: meeting-metrics
+#| echo: false
+# Jaccard overlap of two ballots' sets of ranked pies, averaged over every pair
+ballot_agreement <- function(b) {
+  sets <- split(b$pie_id, b$ballot)
+  if (length(sets) < 2) return(NA_real_)
+  pr <- combn(length(sets), 2)
+  mean(apply(pr, 2, \(ij) {
+    a <- sets[[ij[1]]]; z <- sets[[ij[2]]]
+    length(intersect(a, z)) / length(union(a, z))
+  }))
+}
+
+hosts <- meetings |>
+  transmute(mtg = meeting, host_first = str_match(location, "^(\\w+)'s House")[, 2], invitational, theme)
+
+mtg_stats <- pie_scores |>
+  group_by(mtg, era) |>
+  mutate(share = points / sum(points)) |>
+  arrange(desc(points), .by_group = TRUE) |>
+  summarise(n_pies = first(n_pies), voters = first(n_ballots),
+            winner = pie[wbp_winner][1], winner_baker = member[wbp_winner][1],
+            winner_share = share[wbp_winner][1], runner_up_share = max(share[!wbp_winner]),
+            winner_index = max(index),
+            contenders = 1 / sum(share^2),
+            shutouts = mean(points == 0),
+            savory_pie_share = mean(savory), savory_point_share = sum(share[savory]),
+            .groups = "drop") |>
+  mutate(margin = winner_share - runner_up_share) |>
+  left_join(hosts, by = "mtg") |>
+  left_join(tibble(mtg = rcv_mtgs,
+                   rounds = map_int(irv, \(r) max(r$rounds$round)),
+                   first_round_share = map_dbl(irv, \(r) max(r$rounds$share[r$rounds$round == 1])),
+                   agreement = map_dbl(rcv_mtgs, \(m) ballot_agreement(filter(ballots, mtg == m)))),
+            by = "mtg") |>
+  mutate(label = paste("Mtg", mtg),
+         style = if_else(margin >= quantile(margin, 2 / 3), "Runaway",
+                         if_else(margin <= quantile(margin, 1 / 3), "Photo finish", "Clear but contested")))
+
+host_pies <- pie_scores |>
+  inner_join(hosts |> filter(!is.na(host_first)), by = "mtg") |>
+  filter(word(member, 1) == host_first) |>
+  group_by(mtg) |> slice_max(index, n = 1, with_ties = FALSE) |> ungroup()
+
+runaway <- mtg_stats |> slice_max(margin, n = 1)
+tightest <- mtg_stats |> slice_min(margin, n = 1)
+```
+
+```{=html}
+<div class="gp-part-seal" aria-hidden="true"><svg viewBox="0 0 200 200" xmlns="http://www.w3.org/2000/svg"><path d="M194.0,100.0 L193.2,103.3 L191.0,106.4 L188.3,109.3 L185.9,112.1 L184.7,114.9 L184.9,118.0 L186.1,121.5 L187.7,125.1 L188.7,128.8 L188.3,132.1 L186.4,134.9 L183.3,137.1 L179.8,138.9 L176.6,140.7 L174.5,143.0 L173.6,146.0 L173.6,149.6 L173.8,153.6 L173.5,157.4 L172.0,160.4 L169.3,162.4 L165.6,163.4 L161.7,163.9 L158.1,164.5 L155.3,165.9 L153.4,168.4 L152.2,171.8 L151.0,175.6 L149.4,179.1 L147.0,181.4 L143.8,182.3 L140.0,182.0 L136.1,181.1 L132.5,180.4 L129.4,180.8 L126.8,182.5 L124.5,185.3 L122.1,188.5 L119.4,191.2 L116.3,192.6 L113.0,192.3 L109.5,190.7 L106.2,188.5 L103.0,186.7 L100.0,186.0 L97.0,186.7 L93.8,188.5 L90.5,190.7 L87.0,192.3 L83.7,192.6 L80.6,191.2 L77.9,188.5 L75.5,185.3 L73.2,182.5 L70.6,180.8 L67.5,180.4 L63.9,181.1 L60.0,182.0 L56.2,182.3 L53.0,181.4 L50.6,179.1 L49.0,175.6 L47.8,171.8 L46.6,168.4 L44.7,165.9 L41.9,164.5 L38.3,163.9 L34.4,163.4 L30.7,162.4 L28.0,160.4 L26.5,157.4 L26.2,153.6 L26.4,149.6 L26.4,146.0 L25.5,143.0 L23.4,140.7 L20.2,138.9 L16.7,137.1 L13.6,134.9 L11.7,132.1 L11.3,128.8 L12.3,125.1 L13.9,121.5 L15.1,118.0 L15.3,114.9 L14.1,112.1 L11.7,109.3 L9.0,106.4 L6.8,103.3 L6.0,100.0 L6.8,96.7 L9.0,93.6 L11.7,90.7 L14.1,87.9 L15.3,85.1 L15.1,82.0 L13.9,78.5 L12.3,74.9 L11.3,71.2 L11.7,67.9 L13.6,65.1 L16.7,62.9 L20.2,61.1 L23.4,59.3 L25.5,57.0 L26.4,54.0 L26.4,50.4 L26.2,46.4 L26.5,42.6 L28.0,39.6 L30.7,37.6 L34.4,36.6 L38.3,36.1 L41.9,35.5 L44.7,34.1 L46.6,31.6 L47.8,28.2 L49.0,24.4 L50.6,20.9 L53.0,18.6 L56.2,17.7 L60.0,18.0 L63.9,18.9 L67.5,19.6 L70.6,19.2 L73.2,17.5 L75.5,14.7 L77.9,11.5 L80.6,8.8 L83.7,7.4 L87.0,7.7 L90.5,9.3 L93.8,11.5 L97.0,13.3 L100.0,14.0 L103.0,13.3 L106.2,11.5 L109.5,9.3 L113.0,7.7 L116.3,7.4 L119.4,8.8 L122.1,11.5 L124.5,14.7 L126.8,17.5 L129.4,19.2 L132.5,19.6 L136.1,18.9 L140.0,18.0 L143.8,17.7 L147.0,18.6 L149.4,20.9 L151.0,24.4 L152.2,28.2 L153.4,31.6 L155.3,34.1 L158.1,35.5 L161.7,36.1 L165.6,36.6 L169.3,37.6 L172.0,39.6 L173.5,42.6 L173.8,46.4 L173.6,50.4 L173.6,54.0 L174.5,57.0 L176.6,59.3 L179.8,61.1 L183.3,62.9 L186.4,65.1 L188.3,67.9 L188.7,71.2 L187.7,74.9 L186.1,78.5 L184.9,82.0 L184.7,85.1 L185.9,87.9 L188.3,90.7 L191.0,93.6 L193.2,96.7 L194.0,100.0Z" fill="#F5EEDF" stroke="#C65A4B" stroke-width="5" stroke-linejoin="round"/><path d="M167.0,100.0 L167.5,102.4 L168.9,104.8 L170.5,107.4 L171.7,110.1 L171.9,112.7 L170.8,115.1 L168.8,117.2 L166.4,119.0 L164.3,120.9 L163.0,122.9 L162.7,125.3 L163.1,128.1 L163.7,131.1 L163.9,134.0 L163.2,136.5 L161.4,138.4 L158.8,139.7 L155.9,140.6 L153.2,141.6 L151.3,143.1 L150.2,145.2 L149.7,148.0 L149.3,151.0 L148.5,153.8 L146.9,155.9 L144.6,157.1 L141.7,157.4 L138.6,157.3 L135.8,157.3 L133.5,158.0 L131.7,159.7 L130.3,162.1 L128.8,164.8 L127.1,167.2 L125.0,168.6 L122.4,168.9 L119.6,168.2 L116.7,167.0 L114.0,166.1 L111.6,166.0 L109.4,166.9 L107.2,168.7 L104.9,170.8 L102.5,172.4 L100.0,173.0 L97.5,172.4 L95.1,170.8 L92.8,168.7 L90.6,166.9 L88.4,166.0 L86.0,166.1 L83.3,167.0 L80.4,168.2 L77.6,168.9 L75.0,168.6 L72.9,167.2 L71.2,164.8 L69.7,162.1 L68.3,159.7 L66.5,158.0 L64.2,157.3 L61.4,157.3 L58.3,157.4 L55.4,157.1 L53.1,155.9 L51.5,153.8 L50.7,151.0 L50.3,148.0 L49.8,145.2 L48.7,143.1 L46.8,141.6 L44.1,140.6 L41.2,139.7 L38.6,138.4 L36.8,136.5 L36.1,134.0 L36.3,131.1 L36.9,128.1 L37.3,125.3 L37.0,122.9 L35.7,120.9 L33.6,119.0 L31.2,117.2 L29.2,115.1 L28.1,112.7 L28.3,110.1 L29.5,107.4 L31.1,104.8 L32.5,102.4 L33.0,100.0 L32.5,97.6 L31.1,95.2 L29.5,92.6 L28.3,89.9 L28.1,87.3 L29.2,84.9 L31.2,82.8 L33.6,81.0 L35.7,79.1 L37.0,77.1 L37.3,74.7 L36.9,71.9 L36.3,68.9 L36.1,66.0 L36.8,63.5 L38.6,61.6 L41.2,60.3 L44.1,59.4 L46.8,58.4 L48.7,56.9 L49.8,54.8 L50.3,52.0 L50.7,49.0 L51.5,46.2 L53.1,44.1 L55.4,42.9 L58.3,42.6 L61.4,42.7 L64.2,42.7 L66.5,42.0 L68.3,40.3 L69.7,37.9 L71.2,35.2 L72.9,32.8 L75.0,31.4 L77.6,31.1 L80.4,31.8 L83.3,33.0 L86.0,33.9 L88.4,34.0 L90.6,33.1 L92.8,31.3 L95.1,29.2 L97.5,27.6 L100.0,27.0 L102.5,27.6 L104.9,29.2 L107.2,31.3 L109.4,33.1 L111.6,34.0 L114.0,33.9 L116.7,33.0 L119.6,31.8 L122.4,31.1 L125.0,31.4 L127.1,32.8 L128.8,35.2 L130.3,37.9 L131.7,40.3 L133.5,42.0 L135.8,42.7 L138.6,42.7 L141.7,42.6 L144.6,42.9 L146.9,44.1 L148.5,46.2 L149.3,49.0 L149.7,52.0 L150.2,54.8 L151.3,56.9 L153.2,58.4 L155.9,59.4 L158.8,60.3 L161.4,61.6 L163.2,63.5 L163.9,66.0 L163.7,68.9 L163.1,71.9 L162.7,74.7 L163.0,77.1 L164.3,79.1 L166.4,81.0 L168.8,82.8 L170.8,84.9 L171.9,87.3 L171.7,89.9 L170.5,92.6 L168.9,95.2 L167.5,97.6 L167.0,100.0Z" fill="none" stroke="#C65A4B" stroke-width="2.5"/><g stroke="#C65A4B" stroke-width="2.5" stroke-linecap="round"><line x1="176.0" y1="100.0" x2="183.0" y2="100.0"/><line x1="175.6" y1="107.9" x2="182.5" y2="108.7"/><line x1="174.3" y1="115.8" x2="181.2" y2="117.3"/><line x1="172.3" y1="123.5" x2="178.9" y2="125.6"/><line x1="169.4" y1="130.9" x2="175.8" y2="133.8"/><line x1="165.8" y1="138.0" x2="171.9" y2="141.5"/><line x1="161.5" y1="144.7" x2="167.1" y2="148.8"/><line x1="156.5" y1="150.9" x2="161.7" y2="155.5"/><line x1="150.9" y1="156.5" x2="155.5" y2="161.7"/><line x1="144.7" y1="161.5" x2="148.8" y2="167.1"/><line x1="138.0" y1="165.8" x2="141.5" y2="171.9"/><line x1="130.9" y1="169.4" x2="133.8" y2="175.8"/><line x1="123.5" y1="172.3" x2="125.6" y2="178.9"/><line x1="115.8" y1="174.3" x2="117.3" y2="181.2"/><line x1="107.9" y1="175.6" x2="108.7" y2="182.5"/><line x1="100.0" y1="176.0" x2="100.0" y2="183.0"/><line x1="92.1" y1="175.6" x2="91.3" y2="182.5"/><line x1="84.2" y1="174.3" x2="82.7" y2="181.2"/><line x1="76.5" y1="172.3" x2="74.4" y2="178.9"/><line x1="69.1" y1="169.4" x2="66.2" y2="175.8"/><line x1="62.0" y1="165.8" x2="58.5" y2="171.9"/><line x1="55.3" y1="161.5" x2="51.2" y2="167.1"/><line x1="49.1" y1="156.5" x2="44.5" y2="161.7"/><line x1="43.5" y1="150.9" x2="38.3" y2="155.5"/><line x1="38.5" y1="144.7" x2="32.9" y2="148.8"/><line x1="34.2" y1="138.0" x2="28.1" y2="141.5"/><line x1="30.6" y1="130.9" x2="24.2" y2="133.8"/><line x1="27.7" y1="123.5" x2="21.1" y2="125.6"/><line x1="25.7" y1="115.8" x2="18.8" y2="117.3"/><line x1="24.4" y1="107.9" x2="17.5" y2="108.7"/><line x1="24.0" y1="100.0" x2="17.0" y2="100.0"/><line x1="24.4" y1="92.1" x2="17.5" y2="91.3"/><line x1="25.7" y1="84.2" x2="18.8" y2="82.7"/><line x1="27.7" y1="76.5" x2="21.1" y2="74.4"/><line x1="30.6" y1="69.1" x2="24.2" y2="66.2"/><line x1="34.2" y1="62.0" x2="28.1" y2="58.5"/><line x1="38.5" y1="55.3" x2="32.9" y2="51.2"/><line x1="43.5" y1="49.1" x2="38.3" y2="44.5"/><line x1="49.1" y1="43.5" x2="44.5" y2="38.3"/><line x1="55.3" y1="38.5" x2="51.2" y2="32.9"/><line x1="62.0" y1="34.2" x2="58.5" y2="28.1"/><line x1="69.1" y1="30.6" x2="66.2" y2="24.2"/><line x1="76.5" y1="27.7" x2="74.4" y2="21.1"/><line x1="84.2" y1="25.7" x2="82.7" y2="18.8"/><line x1="92.1" y1="24.4" x2="91.3" y2="17.5"/><line x1="100.0" y1="24.0" x2="100.0" y2="17.0"/><line x1="107.9" y1="24.4" x2="108.7" y2="17.5"/><line x1="115.8" y1="25.7" x2="117.3" y2="18.8"/><line x1="123.5" y1="27.7" x2="125.6" y2="21.1"/><line x1="130.9" y1="30.6" x2="133.8" y2="24.2"/><line x1="138.0" y1="34.2" x2="141.5" y2="28.1"/><line x1="144.7" y1="38.5" x2="148.8" y2="32.9"/><line x1="150.9" y1="43.5" x2="155.5" y2="38.3"/><line x1="156.5" y1="49.1" x2="161.7" y2="44.5"/><line x1="161.5" y1="55.3" x2="167.1" y2="51.2"/><line x1="165.8" y1="62.0" x2="171.9" y2="58.5"/><line x1="169.4" y1="69.1" x2="175.8" y2="66.2"/><line x1="172.3" y1="76.5" x2="178.9" y2="74.4"/><line x1="174.3" y1="84.2" x2="181.2" y2="82.7"/><line x1="175.6" y1="92.1" x2="182.5" y2="91.3"/></g><text x="100" y="100" text-anchor="middle" dominant-baseline="central" class="gp-part-num">1</text></svg></div>
+```
+
+# Who are the bakers?
+
+How each baker performs: who scores best, how much of that is luck, how consistent and broadly liked their pies are, whether they are improving, and what they like to bring.
+
+## Who bakes the best pies?
+
+Every dot is one pie. Use **Sort by** to order bakers by median (the default), mean, best pie, worst pie, number of pies or wins. The sorted value appears next to each name, and for the score-based options a pie marks it on the chart.
+
+```{r}
+#| label: person-summary
+person <- pie_scores |>
+  group_by(member) |>
+  summarise(pies = n(), wins = sum(wbp_winner), mean = mean(index), median = median(index),
+            sd = sd(index), best = max(index), worst = min(index),
+            first_choice = sum(first[era == "Ranked choice"]), .groups = "drop") |>
+  arrange(desc(median))
+```
+
+::: {.panel-tabset}
+
+### Chart
+
+```{r}
+#| label: dot-plot
+#| fig-height: 7
+set.seed(42)
+# Each pie keeps the same small vertical jitter whatever the sort order
+dots <- pie_scores |> mutate(jit = runif(n(), -0.18, 0.18))
+eras <- levels(dots$era)
+
+# Sort options for the dropdown: bakers are placed bottom-to-top, so the
+# highest value ends up at the top. Ties fall back to the median. The value is
+# shown next to each name, and for index statistics the diamond marks it.
+sort_opts <- tribble(
+  ~label,           ~col,     ~is_index,
+  "Median",         "median", TRUE,
+  "Mean",           "mean",   TRUE,
+  "Best pie",       "best",   TRUE,
+  "Worst pie",      "worst",  TRUE,
+  "Number of pies", "pies",   FALSE,
+  "Wins",           "wins",   FALSE
+)
+fmt_val <- function(v, is_index) if (is_index) sprintf("%.2f", v) else as.character(v)
+
+sort_state <- function(i) {
+  o <- sort_opts[i, ]
+  srt <- person |> arrange(.data[[o$col]], median)
+  lvl <- srt$member
+  vals <- person[[o$col]]
+  list(
+    label = o$label, is_index = o$is_index,
+    tickvals = seq_along(lvl),
+    ticktext = paste0(lvl, " (", fmt_val(srt[[o$col]], o$is_index), ")"),
+    dots_y = map(eras, \(e) { d <- filter(dots, era == e); match(d$member, lvl) + d$jit }),
+    stat_x = if (o$is_index) vals else rep(NA_real_, nrow(person)),
+    stat_y = match(person$member, lvl),
+    stat_text = paste0(person$member, "<br>", o$label, ": ", fmt_val(vals, o$is_index),
+                       "<br>", person$pies, " pies · ", person$wins, " wins")
+  )
+}
+st0 <- sort_state(1)
+
+# The sorted statistic is drawn with the same pie marker as the
+# consistency chart. Pies are layout images, so each sort option swaps the
+# image list; a pie + label beneath the chart stands in for its legend entry.
+dot_xr <- c(-0.15, max(dots$index) * 1.05)
+dot_yr <- c(0.4, nrow(person) + 0.6)
+pie_px <- 30
+stat_images <- function(st) {
+  legend_pie <- list(source = pie_img, xref = "paper", yref = "paper", x = 0.5, y = -0.25,
+                     sizex = 0.04, sizey = 0.04, xanchor = "center", yanchor = "middle", sizing = "contain")
+  if (!st$is_index) return(list())
+  c(pmap(list(st$stat_x, st$stat_y), \(xx, yy) list(
+      source = pie_img, xref = "x", yref = "y", x = xx, y = yy,
+      sizex = pie_px * diff(dot_xr) / 640, sizey = pie_px * diff(dot_yr) / 520,
+      xanchor = "center", yanchor = "middle", sizing = "contain", layer = "above")),
+    list(legend_pie))
+}
+
+p <- plot_ly()
+for (i in seq_along(eras)) {
+  d <- filter(dots, era == eras[i])
+  p <- add_markers(p, x = d$index, y = st0$dots_y[[i]], name = eras[i],
+                   marker = list(size = 9, opacity = 0.5,
+                                 color = if (eras[i] == "Single vote") pal[["navy"]] else pal[["brick"]]),
+                   text = d$hover, hoverinfo = "text")
+}
+# Invisible markers under the pies carry their hover text
+p <- add_markers(p, x = st0$stat_x, y = st0$stat_y, name = st0$label, showlegend = FALSE,
+                 marker = list(size = pie_px, opacity = 0),
+                 text = st0$stat_text, hoverinfo = "text")
+
+dots_x <- map(eras, \(e) filter(dots, era == e)$index)
+buttons <- map(seq_len(nrow(sort_opts)), \(i) {
+  st <- sort_state(i)
+  list(method = "update", label = st$label,
+       args = list(list(y = c(st$dots_y, list(st$stat_y)),
+                        x = c(dots_x, list(st$stat_x)),
+                        name = c(as.list(eras), st$label),
+                        text = c(map(eras, \(e) filter(dots, era == e)$hover), list(st$stat_text)),
+                        # Counts aren't on the index scale, so hide the pies for them
+                        visible = c(TRUE, TRUE, st$is_index)),
+                   list(yaxis.tickvals = st$tickvals, yaxis.ticktext = st$ticktext,
+                        images = stat_images(st),
+                        "annotations[1].text" = if (st$is_index) st$label else "")))
+})
+
+p |>
+  layout(yaxis = list(tickvals = st0$tickvals, ticktext = st0$ticktext, title = "", range = dot_yr),
+         xaxis = list(title = "Index (1.0 = average pie at its meeting)", zeroline = FALSE, range = dot_xr),
+         images = stat_images(st0),
+         shapes = list(vline(1)), legend = list(orientation = "h", y = -0.2, x = 0, xanchor = "left"),
+         margin = list(t = 50),
+         updatemenus = list(list(type = "dropdown", buttons = buttons, active = 0,
+                                 x = 0, xanchor = "left", y = 1.1, yanchor = "bottom",
+                                 bgcolor = pal[["cream"]], bordercolor = pal[["brick"]],
+                                 font = list(color = pal[["navy"]]))),
+         annotations = list(list(text = "Sort by", x = 0, xref = "paper", xanchor = "right",
+                                 y = 1.1, yref = "paper", yanchor = "bottom", yshift = 4, xshift = -6,
+                                 showarrow = FALSE, font = list(family = head_font, color = pal[["brick"]])),
+                            list(text = st0$label, x = 0.52, xref = "paper", xanchor = "left",
+                                 y = -0.25, yref = "paper", yanchor = "middle", showarrow = FALSE)))
+```
+
+### Table
+
+The four index columns (mean, median, best and worst pie) share one scale so their bars compare directly; the dotted line marks 1.0, an average pie. Click any header to sort.
+
+```{r}
+#| label: person-table
+#| column: page-right
+pt <- person |> mutate(across(c(mean, median, sd, best, worst), ~ round(.x, 2)))
+pt |>
+  dt(colnames = c("Baker", "Pies", "Wins", "Mean", "Median", "SD",
+                  "Best pie", "Worst pie", "1st-choice votes"),
+     bars = c(
+       # Mean, median, best and worst are all index values: one shared scale,
+       # with a marker at 1.0 (an average pie)
+       bar_cols(pt, c("mean", "median", "best", "worst"), color = pal[["brick"]],
+                max = max(pt$best), ref = 1),
+       bar_cols(pt, "first_choice", color = pal[["navy"]], digits = 0)
+     )) |>
+  formatRound("sd", 2)
+```
+
+:::
+
+## Does anyone stand out once luck is accounted for?
+
+A baker with three pies can look brilliant or terrible by chance. Empirical-Bayes shrinkage pulls each baker's mean toward the club average in proportion to how little evidence there is: bakers with few pies move a lot, regulars barely move. The hollow circle is the raw mean; the filled dot and bar are the adjusted estimate and its 95% interval.
+
+```{r}
+#| label: shrinkage
+#| fig-height: 7
+eb <- pie_scores |> group_by(member) |> summarise(n = n(), ybar = mean(index), .groups = "drop")
+sigma2 <- pie_scores |> group_by(member) |> filter(n() > 1) |>
+  summarise(ss = sum((index - mean(index))^2), df = n() - 1) |>
+  summarise(sum(ss) / sum(df)) |> pull()
+tau2_raw <- var(eb$ybar) - mean(sigma2 / eb$n)  # method of moments; can come out <= 0
+tau2 <- max(tau2_raw, 0.01)
+mu <- with(eb, weighted.mean(ybar, 1 / (tau2 + sigma2 / n)))
+eb <- eb |> mutate(B = tau2 / (tau2 + sigma2 / n), shrunk = mu + B * (ybar - mu),
+                   se = sqrt(B * sigma2 / n), lo = shrunk - 1.96 * se, hi = shrunk + 1.96 * se) |>
+  arrange(shrunk) |> mutate(y = row_number())
+
+plot_ly(eb) |>
+  add_segments(x = ~lo, xend = ~hi, y = ~y, yend = ~y, line = list(color = pal[["rim"]], width = 3),
+               hoverinfo = "none", showlegend = FALSE) |>
+  add_markers(x = ~ybar, y = ~y, name = "Raw mean",
+              marker = list(symbol = "circle-open", size = 11, color = pal[["grey"]], line = list(width = 2)),
+              text = ~paste0(member, "<br>Raw mean ", round(ybar, 2), " from ", n, " pies"), hoverinfo = "text") |>
+  add_markers(x = ~shrunk, y = ~y, name = "Adjusted",
+              marker = list(size = 11, color = pal[["brick"]]),
+              text = ~paste0(member, "<br>Adjusted ", round(shrunk, 2), " (", round(lo, 2), " to ", round(hi, 2),
+                             ")<br>Shrinkage weight on own data: ", scales::percent(B, 1)),
+              hoverinfo = "text") |>
+  layout(yaxis = list(tickvals = ~y, ticktext = ~paste0(member, " (", n, ")"), title = ""),
+         xaxis = list(title = "Mean index"), shapes = list(vline(mu)),
+         legend = list(orientation = "h", y = -0.17))
+```
+
+Club average μ = `r round(mu, 2)`, between-baker spread τ = `r round(sqrt(tau2), 2)`, pie-to-pie noise σ = `r round(sqrt(sigma2), 2)`. `r if (tau2_raw <= 0.01) "The spread between bakers' averages is no bigger than pie-to-pie luck alone would produce (the raw estimate of τ² is at or below zero, so it is floored at 0.01). In plain terms: so far, the data can't statistically separate any baker from the club average, which is why every adjusted estimate sits near 1.0. Rankings by raw mean are mostly telling you who had good days." else "Because σ is much bigger than τ, a single pie says little about a baker; it takes several pies before the adjusted estimate trusts a baker's own record."` The index is skewed (many pies score zero), so these intervals are approximate.
+
+## Who is steady, and who is boom or bust?
+
+Steady bakers sit near the diagonal (their typical pie is close to their best). Boom-or-bust bakers sit high above it: a great best pie, a modest typical one. Point size is the number of voted pies.
+
+```{r}
+#| label: consistency
+pie_scatter(person, "median", "best", px = scales::rescale(person$pies, c(16, 34)), label = "member",
+            hover = with(person, paste0(member, "<br>Median ", round(median, 2), " · best ", round(best, 2),
+                                        "<br>SD ", round(sd, 2), " · ", pies, " pies")),
+            xr = c(-0.05, max(person$median) * 1.12), yr = c(-0.1, max(person$best) * 1.15)) |>
+  layout(xaxis = list(title = "Typical pie (median index)"),
+         yaxis = list(title = "Best pie (max index)"),
+         shapes = list(vline(1), hline(1),
+                       list(type = "line", x0 = 0, y0 = 0, x1 = max(person$best), y1 = max(person$best),
+                            line = list(color = pal[["grey"]], width = 1))))
+```
+
+## Whose pies have the broadest appeal?
+
+Ranked-choice meetings only. **Appearance rate** is the share of ballots that ranked the baker's pie at all; **first-choice rate** is the share that ranked it first. Bakers above the trend line convert their fans into first choices (a polarizing or "love it" pie); bakers to the right but lower are broadly liked but rarely the favourite.
+
+```{r}
+#| label: breadth-data
+breadth <- rcv_scores |>
+  group_by(member) |>
+  summarise(pies = n(), ballots = sum(n_ballots), appearances = sum(appearances),
+            first = sum(first), .groups = "drop") |>
+  mutate(appear_rate = appearances / ballots, first_rate = first / ballots,
+         conversion = if_else(appearances > 0, first / appearances, NA_real_))
+```
+
+::: {.panel-tabset}
+
+### Chart
+
+```{r}
+#| label: breadth
+fit <- lm(first_rate ~ appear_rate, breadth)
+pie_scatter(breadth, "appear_rate", "first_rate", px = scales::rescale(breadth$pies, c(16, 34)),
+            label = "member",
+            hover = with(breadth, paste0(member, "<br>On ", scales::percent(appear_rate, 1), " of ballots",
+                                         "<br>First on ", scales::percent(first_rate, 1),
+                                         "<br>", first, " first-choice votes from ", pies, " pies")),
+            xr = c(0, max(breadth$appear_rate) * 1.1), yr = c(-0.02, max(breadth$first_rate) * 1.18)) |>
+  add_lines(x = range(breadth$appear_rate), y = predict(fit, tibble(appear_rate = range(breadth$appear_rate))),
+            inherit = FALSE, line = list(color = pal[["grey"]], dash = "dot"), name = "Trend",
+            hoverinfo = "none") |>
+  layout(xaxis = list(title = "Appearance rate (share of ballots)", tickformat = ".0%"),
+         yaxis = list(title = "First-choice rate", tickformat = ".0%"), showlegend = FALSE)
+```
+
+### Table
+
+```{r}
+#| label: breadth-table
+#| column: page-right
+bt <- breadth |> arrange(desc(first)) |>
+  transmute(member, pies, first, appearances, appear_rate, first_rate, conversion)
+bt |>
+  dt(colnames = c("Baker", "RCV pies", "1st-choice votes", "Ballot appearances",
+                  "Appearance rate", "First-choice rate", "Fans who ranked it 1st"),
+     bars = c(
+       bar_cols(bt, "first", color = pal[["navy"]], digits = 0),
+       bar_cols(bt, "appearances", color = pal[["navy"]], digits = 0),
+       # Rates are true proportions, so they share a 0–100% scale
+       bar_cols(bt, c("appear_rate", "first_rate", "conversion"), color = pal[["brick"]],
+                max = 1, pct = TRUE, digits = 0)
+     ))
+```
+
+:::
+
+## Who is getting better over time?
+
+Bakers with three or more voted pies. The line is a simple linear fit of index on meeting number. Panels are ordered from the steepest improvement to the steepest decline, and each title shows the change in index per meeting.
+
+```{r}
+#| label: trend-data
+trend_people <- pie_scores |> count(member) |> filter(n >= 3) |> pull(member)
+td <- pie_scores |> filter(member %in% trend_people)
+
+# Order the panels by the slope of each baker's trend line, steepest
+# improvement first, and show the slope in the panel title
+slopes <- td |> group_by(member) |>
+  summarise(slope = coef(lm(index ~ mtg))[["mtg"]], .groups = "drop") |>
+  arrange(desc(slope)) |>
+  mutate(panel = paste0(member, "\n", sprintf("%+.2f", slope), " per meeting"))
+td <- td |> left_join(select(slopes, member, panel), by = "member") |>
+  mutate(panel = factor(panel, slopes$panel))
+```
+
+::: {.panel-tabset}
+
+### Chart
+
+```{r}
+#| label: trend
+#| fig-height: 8
+g <- ggplot(td, aes(mtg, index, text = hover)) +
+  geom_hline(yintercept = 1, linetype = "dotted", colour = pal[["grey"]]) +
+  geom_smooth(aes(group = member), method = "lm", se = FALSE, colour = pal[["brick"]], linewidth = 0.8) +
+  geom_point(aes(colour = era), size = 2, alpha = 0.5) +
+  scale_colour_manual(values = c(pal[["navy"]], pal[["brick"]]), name = NULL) +
+  facet_wrap(~panel, ncol = 4) +
+  labs(x = "Meeting", y = "Index") +
+  theme_minimal(base_size = 11, base_family = "Libre Franklin") +
+  theme(legend.position = "bottom", strip.text = element_text(family = "Fraunces", face = "bold", size = 10),
+        panel.spacing.y = unit(1.2, "lines"),
+        panel.grid = element_line(colour = pal[["crust"]]))
+ggplotly(g, tooltip = "text") |>
+  layout(legend = list(orientation = "h", x = 0, xanchor = "left", y = -0.1, entrywidth = 140),
+         margin = list(t = 40))
+```
+
+### Table
+
+```{r}
+#| label: trend-table
+td |> group_by(member) |>
+  group_modify(\(d, k) tidy(lm(index ~ mtg, d), conf.int = TRUE) |> filter(term == "mtg")) |>
+  ungroup() |> arrange(desc(estimate)) |>
+  transmute(member, slope = estimate, low = conf.low, high = conf.high, p = p.value) -> tt
+tt |>
+  dt(colnames = c("Baker", "Index change per meeting", "95% low", "95% high", "p-value"),
+     bars = c(
+       # Brick = improving, navy = declining; bars grow from zero in the middle
+       bar_cols(tt, "slope", diverging = TRUE, digits = 3)
+     )) |>
+  formatRound(c("low", "high"), 3) |> formatRound("p", 2)
+```
+
+:::
+
+## What does each baker usually make?
+
+Each row is a baker and each column a trait; the cell shows what share of their pies had it (every pie they've brought, including meeting 1). Hover for counts and for how that baker scores with and without the trait. Savory, crust, filling and gluten-free come from the sheet; hand pies and the flavour families are tagged from each pie's name and notes using the keyword rules below the chart.
+
+```{r}
+#| label: profile
+#| fig-height: 7
+# Flavour families, tagged by whole-word keyword matches in the pie's name and notes
+flavour_rules <- tribble(
+  ~trait,      ~pattern,
+  "Chocolate", "chocolate|cocoa|brownie|ganache|oreo|fudge|s'?mores",
+  "Fruit",     "berry|berries|blueberr\\w*|strawberr\\w*|raspberr\\w*|blackberr\\w*|cherr\\w*|apple|pear|peach\\w*|mango|papaya|plum\\w*|fig|apricot|dates?|banana\\w*|jam|marmalade|fruit",
+  "Citrus",    "lemon|lime|orange|yuzu|tangelo|citrus|marmalade|key lime",
+  "Nut",       "pecan|pistachio\\w*|almond\\w*|hazelnut|walnut\\w*|peanut|macadamia|nuts?",
+  "Cheese",    "cheese\\w*|ricotta|gruyere|parmes\\w*|brie|mozz\\w*|cheddar|mascarpone|marscapone|feta|provolone|asiago",
+  "Meat",      "beef|chicken|pork|pepperoni|hot ?dogs?|bbq|prosciutto|proscuitto|brissola|bresaola|burger|sausage|bacon",
+  "Veg",       "spinach|tomato\\w*|onions?|mushrooms?|potato\\w*|eggplant|zucchini|leeks?|cabbage|carrots?|pumpkin|peas|cauliflower|shallots?|peppers?"
+)
+tag <- function(text, pattern) str_detect(str_to_lower(coalesce(text, "")), regex(paste0("\\b(", pattern, ")\\b")))
+
+all_pies <- pies |>
+  filter(mtg %in% completed) |>
+  mutate(text = paste(pie, notes),
+         Savory = norm(pie) %in% norm(savory_pies),
+         `Homemade crust` = diy_crust, `Homemade filling` = diy_filling, `Gluten-free` = gf,
+         `Hand pies` = str_detect(pie, regex("hand pie|empanada|samsa|piroshki", ignore_case = TRUE)))
+for (i in seq_len(nrow(flavour_rules))) {
+  all_pies[[flavour_rules$trait[i]]] <- tag(all_pies$text, flavour_rules$pattern[i])
+}
+traits <- c("Savory", "Homemade crust", "Homemade filling", "Gluten-free", "Hand pies", flavour_rules$trait)
+
+prof <- all_pies |>
+  select(pie_id, member, pie, all_of(traits)) |>
+  pivot_longer(all_of(traits), names_to = "trait", values_to = "has") |>
+  left_join(select(pie_scores, pie_id, index), by = "pie_id") |>
+  group_by(member, trait) |>
+  summarise(n = n(), k = sum(has), share = mean(has),
+            with = mean(index[has], na.rm = TRUE), without = mean(index[!has], na.rm = TRUE),
+            examples = paste(head(pie[has], 3), collapse = ", "), .groups = "drop") |>
+  mutate(across(c(with, without), ~ if_else(is.nan(.x), NA_real_, .x)))
+
+prof_rows <- person |> arrange(median, mean) |> pull(member)   # highest median at the top
+prof <- prof |> filter(member %in% prof_rows)
+zm <- prof |> select(member, trait, share) |>
+  pivot_wider(names_from = trait, values_from = share) |>
+  slice(match(prof_rows, member))
+hover_txt <- prof |>
+  mutate(t = paste0("<b>", member, "</b> · ", trait,
+                    "<br>", k, " of ", n, " pies (", scales::percent(share, 1), ")",
+                    if_else(examples == "", "", paste0("<br>e.g. ", examples)),
+                    "<br>Average index with: ", if_else(is.na(with), "–", sprintf("%.2f", with)),
+                    " · without: ", if_else(is.na(without), "–", sprintf("%.2f", without)))) |>
+  select(member, trait, t) |>
+  pivot_wider(names_from = trait, values_from = t) |>
+  slice(match(prof_rows, member))
+
+z <- as.matrix(zm[, traits]); tx <- as.matrix(hover_txt[, traits])
+plot_ly(x = traits, y = prof_rows, z = z, text = tx, hoverinfo = "text", type = "heatmap",
+        colorscale = list(c(0, pal[["cream"]]), c(0.35, pal[["gold"]]), c(1, pal[["brick"]])),
+        zmin = 0, zmax = 1, xgap = 2, ygap = 2,
+        colorbar = list(title = "Share of<br>their pies", tickformat = ".0%")) |>
+  add_annotations(x = rep(traits, each = length(prof_rows)), y = rep(prof_rows, times = length(traits)),
+                  text = scales::percent(as.vector(z), 1), showarrow = FALSE,
+                  font = list(size = 10, color = if_else(as.vector(z) > 0.6, pal[["cream"]], pal[["navy"]]))) |>
+  layout(xaxis = list(title = "", side = "top", categoryorder = "array", categoryarray = traits),
+         yaxis = list(title = "", categoryorder = "array", categoryarray = prof_rows),
+         shapes = list(list(type = "line", xref = "x", yref = "paper", x0 = 4.5, x1 = 4.5, y0 = 0, y1 = 1,
+                            line = list(color = pal[["navy"]], width = 1.5))))
+```
+
+<details class="gp-rules"><summary>Keyword rules for the flavour families</summary>
+
+```{r}
+#| label: profile-rules
+#| echo: false
+flavour_rules |>
+  mutate(pattern = pattern |> str_replace_all(fixed("\\w*"), "…") |> str_replace_all(fixed("?"), "") |>
+           str_replace_all(fixed("|"), ", ")) |>
+  knitr::kable(col.names = c("Family", "Words matched (in the pie name or notes)"))
+```
+
+</details>
+
+## How has everyone finished at every meeting?
+
+Finish percentile for every baker at every voted meeting: 100% is the winner, 0% is last. Blank means the baker didn't bring a pie (or the meeting had no vote). Where someone brought two pies, the better one is shown. ★ marks a win. Bakers are ordered by their median score, highest first.
+
+```{r}
+#| label: heatmap
+#| fig-height: 7
+hm <- pie_scores |> group_by(member, mtg) |> slice_max(finish_pct, n = 1, with_ties = FALSE) |> ungroup()
+mt <- sort(unique(hm$mtg))
+# Rows ordered by each baker's median index (highest at the top; plotly draws
+# the first row at the bottom), ties broken by mean
+ord <- person |> arrange(median, mean) |> pull(member)
+grid <- expand_grid(member = ord, mtg = mt) |> left_join(hm, by = c("member", "mtg"))
+z <- matrix(grid$finish_pct, nrow = length(ord), byrow = TRUE)
+txt <- matrix(if_else(is.na(grid$pie), paste0(grid$member, "<br>", mlab(grid$mtg), ": no voted pie"),
+                      paste0(grid$hover, "<br>Finish percentile ", scales::percent(grid$finish_pct, 1))),
+              nrow = length(ord), byrow = TRUE)
+wins <- grid |> filter(coalesce(wbp_winner, FALSE))
+
+plot_ly(x = paste("Mtg", mt), y = ord, z = z, text = txt, hoverinfo = "text", type = "heatmap",
+        colorscale = list(c(0, pal[["crust"]]), c(0.5, pal[["gold"]]), c(1, pal[["brick"]])), zmin = 0, zmax = 1, xgap = 2, ygap = 2,
+        colorbar = list(title = "Finish", tickformat = ".0%")) |>
+  add_annotations(x = paste("Mtg", wins$mtg), y = wins$member, text = "★", showarrow = FALSE,
+                  font = list(color = "white", size = 16)) |>
+  layout(xaxis = list(title = "", categoryorder = "array", categoryarray = paste("Mtg", mt)),
+         yaxis = list(title = ""))
+```
+
+```{=html}
+<div class="gp-part-seal" aria-hidden="true"><svg viewBox="0 0 200 200" xmlns="http://www.w3.org/2000/svg"><path d="M194.0,100.0 L193.2,103.3 L191.0,106.4 L188.3,109.3 L185.9,112.1 L184.7,114.9 L184.9,118.0 L186.1,121.5 L187.7,125.1 L188.7,128.8 L188.3,132.1 L186.4,134.9 L183.3,137.1 L179.8,138.9 L176.6,140.7 L174.5,143.0 L173.6,146.0 L173.6,149.6 L173.8,153.6 L173.5,157.4 L172.0,160.4 L169.3,162.4 L165.6,163.4 L161.7,163.9 L158.1,164.5 L155.3,165.9 L153.4,168.4 L152.2,171.8 L151.0,175.6 L149.4,179.1 L147.0,181.4 L143.8,182.3 L140.0,182.0 L136.1,181.1 L132.5,180.4 L129.4,180.8 L126.8,182.5 L124.5,185.3 L122.1,188.5 L119.4,191.2 L116.3,192.6 L113.0,192.3 L109.5,190.7 L106.2,188.5 L103.0,186.7 L100.0,186.0 L97.0,186.7 L93.8,188.5 L90.5,190.7 L87.0,192.3 L83.7,192.6 L80.6,191.2 L77.9,188.5 L75.5,185.3 L73.2,182.5 L70.6,180.8 L67.5,180.4 L63.9,181.1 L60.0,182.0 L56.2,182.3 L53.0,181.4 L50.6,179.1 L49.0,175.6 L47.8,171.8 L46.6,168.4 L44.7,165.9 L41.9,164.5 L38.3,163.9 L34.4,163.4 L30.7,162.4 L28.0,160.4 L26.5,157.4 L26.2,153.6 L26.4,149.6 L26.4,146.0 L25.5,143.0 L23.4,140.7 L20.2,138.9 L16.7,137.1 L13.6,134.9 L11.7,132.1 L11.3,128.8 L12.3,125.1 L13.9,121.5 L15.1,118.0 L15.3,114.9 L14.1,112.1 L11.7,109.3 L9.0,106.4 L6.8,103.3 L6.0,100.0 L6.8,96.7 L9.0,93.6 L11.7,90.7 L14.1,87.9 L15.3,85.1 L15.1,82.0 L13.9,78.5 L12.3,74.9 L11.3,71.2 L11.7,67.9 L13.6,65.1 L16.7,62.9 L20.2,61.1 L23.4,59.3 L25.5,57.0 L26.4,54.0 L26.4,50.4 L26.2,46.4 L26.5,42.6 L28.0,39.6 L30.7,37.6 L34.4,36.6 L38.3,36.1 L41.9,35.5 L44.7,34.1 L46.6,31.6 L47.8,28.2 L49.0,24.4 L50.6,20.9 L53.0,18.6 L56.2,17.7 L60.0,18.0 L63.9,18.9 L67.5,19.6 L70.6,19.2 L73.2,17.5 L75.5,14.7 L77.9,11.5 L80.6,8.8 L83.7,7.4 L87.0,7.7 L90.5,9.3 L93.8,11.5 L97.0,13.3 L100.0,14.0 L103.0,13.3 L106.2,11.5 L109.5,9.3 L113.0,7.7 L116.3,7.4 L119.4,8.8 L122.1,11.5 L124.5,14.7 L126.8,17.5 L129.4,19.2 L132.5,19.6 L136.1,18.9 L140.0,18.0 L143.8,17.7 L147.0,18.6 L149.4,20.9 L151.0,24.4 L152.2,28.2 L153.4,31.6 L155.3,34.1 L158.1,35.5 L161.7,36.1 L165.6,36.6 L169.3,37.6 L172.0,39.6 L173.5,42.6 L173.8,46.4 L173.6,50.4 L173.6,54.0 L174.5,57.0 L176.6,59.3 L179.8,61.1 L183.3,62.9 L186.4,65.1 L188.3,67.9 L188.7,71.2 L187.7,74.9 L186.1,78.5 L184.9,82.0 L184.7,85.1 L185.9,87.9 L188.3,90.7 L191.0,93.6 L193.2,96.7 L194.0,100.0Z" fill="#F5EEDF" stroke="#C65A4B" stroke-width="5" stroke-linejoin="round"/><path d="M167.0,100.0 L167.5,102.4 L168.9,104.8 L170.5,107.4 L171.7,110.1 L171.9,112.7 L170.8,115.1 L168.8,117.2 L166.4,119.0 L164.3,120.9 L163.0,122.9 L162.7,125.3 L163.1,128.1 L163.7,131.1 L163.9,134.0 L163.2,136.5 L161.4,138.4 L158.8,139.7 L155.9,140.6 L153.2,141.6 L151.3,143.1 L150.2,145.2 L149.7,148.0 L149.3,151.0 L148.5,153.8 L146.9,155.9 L144.6,157.1 L141.7,157.4 L138.6,157.3 L135.8,157.3 L133.5,158.0 L131.7,159.7 L130.3,162.1 L128.8,164.8 L127.1,167.2 L125.0,168.6 L122.4,168.9 L119.6,168.2 L116.7,167.0 L114.0,166.1 L111.6,166.0 L109.4,166.9 L107.2,168.7 L104.9,170.8 L102.5,172.4 L100.0,173.0 L97.5,172.4 L95.1,170.8 L92.8,168.7 L90.6,166.9 L88.4,166.0 L86.0,166.1 L83.3,167.0 L80.4,168.2 L77.6,168.9 L75.0,168.6 L72.9,167.2 L71.2,164.8 L69.7,162.1 L68.3,159.7 L66.5,158.0 L64.2,157.3 L61.4,157.3 L58.3,157.4 L55.4,157.1 L53.1,155.9 L51.5,153.8 L50.7,151.0 L50.3,148.0 L49.8,145.2 L48.7,143.1 L46.8,141.6 L44.1,140.6 L41.2,139.7 L38.6,138.4 L36.8,136.5 L36.1,134.0 L36.3,131.1 L36.9,128.1 L37.3,125.3 L37.0,122.9 L35.7,120.9 L33.6,119.0 L31.2,117.2 L29.2,115.1 L28.1,112.7 L28.3,110.1 L29.5,107.4 L31.1,104.8 L32.5,102.4 L33.0,100.0 L32.5,97.6 L31.1,95.2 L29.5,92.6 L28.3,89.9 L28.1,87.3 L29.2,84.9 L31.2,82.8 L33.6,81.0 L35.7,79.1 L37.0,77.1 L37.3,74.7 L36.9,71.9 L36.3,68.9 L36.1,66.0 L36.8,63.5 L38.6,61.6 L41.2,60.3 L44.1,59.4 L46.8,58.4 L48.7,56.9 L49.8,54.8 L50.3,52.0 L50.7,49.0 L51.5,46.2 L53.1,44.1 L55.4,42.9 L58.3,42.6 L61.4,42.7 L64.2,42.7 L66.5,42.0 L68.3,40.3 L69.7,37.9 L71.2,35.2 L72.9,32.8 L75.0,31.4 L77.6,31.1 L80.4,31.8 L83.3,33.0 L86.0,33.9 L88.4,34.0 L90.6,33.1 L92.8,31.3 L95.1,29.2 L97.5,27.6 L100.0,27.0 L102.5,27.6 L104.9,29.2 L107.2,31.3 L109.4,33.1 L111.6,34.0 L114.0,33.9 L116.7,33.0 L119.6,31.8 L122.4,31.1 L125.0,31.4 L127.1,32.8 L128.8,35.2 L130.3,37.9 L131.7,40.3 L133.5,42.0 L135.8,42.7 L138.6,42.7 L141.7,42.6 L144.6,42.9 L146.9,44.1 L148.5,46.2 L149.3,49.0 L149.7,52.0 L150.2,54.8 L151.3,56.9 L153.2,58.4 L155.9,59.4 L158.8,60.3 L161.4,61.6 L163.2,63.5 L163.9,66.0 L163.7,68.9 L163.1,71.9 L162.7,74.7 L163.0,77.1 L164.3,79.1 L166.4,81.0 L168.8,82.8 L170.8,84.9 L171.9,87.3 L171.7,89.9 L170.5,92.6 L168.9,95.2 L167.5,97.6 L167.0,100.0Z" fill="none" stroke="#C65A4B" stroke-width="2.5"/><g stroke="#C65A4B" stroke-width="2.5" stroke-linecap="round"><line x1="176.0" y1="100.0" x2="183.0" y2="100.0"/><line x1="175.6" y1="107.9" x2="182.5" y2="108.7"/><line x1="174.3" y1="115.8" x2="181.2" y2="117.3"/><line x1="172.3" y1="123.5" x2="178.9" y2="125.6"/><line x1="169.4" y1="130.9" x2="175.8" y2="133.8"/><line x1="165.8" y1="138.0" x2="171.9" y2="141.5"/><line x1="161.5" y1="144.7" x2="167.1" y2="148.8"/><line x1="156.5" y1="150.9" x2="161.7" y2="155.5"/><line x1="150.9" y1="156.5" x2="155.5" y2="161.7"/><line x1="144.7" y1="161.5" x2="148.8" y2="167.1"/><line x1="138.0" y1="165.8" x2="141.5" y2="171.9"/><line x1="130.9" y1="169.4" x2="133.8" y2="175.8"/><line x1="123.5" y1="172.3" x2="125.6" y2="178.9"/><line x1="115.8" y1="174.3" x2="117.3" y2="181.2"/><line x1="107.9" y1="175.6" x2="108.7" y2="182.5"/><line x1="100.0" y1="176.0" x2="100.0" y2="183.0"/><line x1="92.1" y1="175.6" x2="91.3" y2="182.5"/><line x1="84.2" y1="174.3" x2="82.7" y2="181.2"/><line x1="76.5" y1="172.3" x2="74.4" y2="178.9"/><line x1="69.1" y1="169.4" x2="66.2" y2="175.8"/><line x1="62.0" y1="165.8" x2="58.5" y2="171.9"/><line x1="55.3" y1="161.5" x2="51.2" y2="167.1"/><line x1="49.1" y1="156.5" x2="44.5" y2="161.7"/><line x1="43.5" y1="150.9" x2="38.3" y2="155.5"/><line x1="38.5" y1="144.7" x2="32.9" y2="148.8"/><line x1="34.2" y1="138.0" x2="28.1" y2="141.5"/><line x1="30.6" y1="130.9" x2="24.2" y2="133.8"/><line x1="27.7" y1="123.5" x2="21.1" y2="125.6"/><line x1="25.7" y1="115.8" x2="18.8" y2="117.3"/><line x1="24.4" y1="107.9" x2="17.5" y2="108.7"/><line x1="24.0" y1="100.0" x2="17.0" y2="100.0"/><line x1="24.4" y1="92.1" x2="17.5" y2="91.3"/><line x1="25.7" y1="84.2" x2="18.8" y2="82.7"/><line x1="27.7" y1="76.5" x2="21.1" y2="74.4"/><line x1="30.6" y1="69.1" x2="24.2" y2="66.2"/><line x1="34.2" y1="62.0" x2="28.1" y2="58.5"/><line x1="38.5" y1="55.3" x2="32.9" y2="51.2"/><line x1="43.5" y1="49.1" x2="38.3" y2="44.5"/><line x1="49.1" y1="43.5" x2="44.5" y2="38.3"/><line x1="55.3" y1="38.5" x2="51.2" y2="32.9"/><line x1="62.0" y1="34.2" x2="58.5" y2="28.1"/><line x1="69.1" y1="30.6" x2="66.2" y2="24.2"/><line x1="76.5" y1="27.7" x2="74.4" y2="21.1"/><line x1="84.2" y1="25.7" x2="82.7" y2="18.8"/><line x1="92.1" y1="24.4" x2="91.3" y2="17.5"/><line x1="100.0" y1="24.0" x2="100.0" y2="17.0"/><line x1="107.9" y1="24.4" x2="108.7" y2="17.5"/><line x1="115.8" y1="25.7" x2="117.3" y2="18.8"/><line x1="123.5" y1="27.7" x2="125.6" y2="21.1"/><line x1="130.9" y1="30.6" x2="133.8" y2="24.2"/><line x1="138.0" y1="34.2" x2="141.5" y2="28.1"/><line x1="144.7" y1="38.5" x2="148.8" y2="32.9"/><line x1="150.9" y1="43.5" x2="155.5" y2="38.3"/><line x1="156.5" y1="49.1" x2="161.7" y2="44.5"/><line x1="161.5" y1="55.3" x2="167.1" y2="51.2"/><line x1="165.8" y1="62.0" x2="171.9" y2="58.5"/><line x1="169.4" y1="69.1" x2="175.8" y2="66.2"/><line x1="172.3" y1="76.5" x2="178.9" y2="74.4"/><line x1="174.3" y1="84.2" x2="181.2" y2="82.7"/><line x1="175.6" y1="92.1" x2="182.5" y2="91.3"/></g><text x="100" y="100" text-anchor="middle" dominant-baseline="central" class="gp-part-num">2</text></svg></div>
+```
+
+# What makes a great pie?
+
+What the pies themselves have in common: the ingredients and styles that score well, and whether savory or sweet carried the day.
+
+## Does what goes into a pie matter?
+
+The Pies tab records homemade crust, homemade filling and gluten-free; sweet vs. savory is classified by hand (the `savory_pies` list, shown in the appendix code), and hand pies are spotted by name. For each attribute, the bars compare the average index of pies that have it with pies that don't. The thin lines are 95% intervals, and the dotted line marks 1.0, an average pie.
+
+```{r}
+#| label: attributes
+attr_df <- pie_scores |>
+  mutate(hand_pie = str_detect(pie, regex("hand pie|empanada|samsa|piroshki", ignore_case = TRUE)))
+
+attr_long <- attr_df |>
+  select(pie_id, index, Savory = savory, `Homemade crust` = diy_crust,
+         `Homemade filling` = diy_filling, `Gluten-free` = gf, `Hand pies` = hand_pie) |>
+  pivot_longer(-c(pie_id, index), names_to = "attribute", values_to = "has")
+
+attr_means <- attr_long |>
+  mutate(group = factor(if_else(has, "With", "Without"), c("With", "Without"))) |>
+  group_by(attribute, group) |>
+  summarise(n = n(), mean = mean(index), se = sd(index) / sqrt(n()), .groups = "drop") |>
+  mutate(half = if_else(n > 1, qt(0.975, n - 1) * se, NA_real_))
+```
+
+::: {.panel-tabset}
+
+### Chart
+
+```{r}
+#| label: attr-model
+#| fig-height: 6.6
+# One trace per group, so each bar gets its own error bar (plotly doesn't split
+# error arrays by colour)
+p <- plot_ly()
+# Horizontal bars: plotly stacks groups bottom-up, so add "Without" first to
+# put "With" on top within each attribute
+for (g in rev(levels(attr_means$group))) {
+  d <- filter(attr_means, group == g)
+  p <- add_bars(p, data = d, y = ~attribute, x = ~mean, name = g, orientation = "h",
+                marker = list(color = if (g == "With") pal[["brick"]] else pal[["navy"]]),
+                error_x = list(type = "data", array = d$half, color = pal[["grey"]], thickness = 1.2, width = 3),
+                text = ~paste0("<b>", attribute, ": ", tolower(group), "</b><br>Average index ", round(mean, 2),
+                               "<br>95% interval ", round(mean - half, 2), " to ", round(mean + half, 2),
+                               "<br>", n, " pies"),
+                hoverinfo = "text", textposition = "none")
+}
+p |>
+  # Sized so each bar is about as thick as the ballot-ranking bars (~19px)
+  layout(barmode = "group", bargap = 0.35, bargroupgap = 0.15,
+         yaxis = list(title = "", categoryorder = "array",
+                      categoryarray = rev(sort(unique(attr_means$attribute)))),
+         xaxis = list(title = "Average index"),
+         shapes = list(vline(1)), legend = list(orientation = "h", y = -0.2, traceorder = "reversed"))
+```
+
+### Table
+
+```{r}
+#| label: attr-table
+at <- attr_long |> group_by(attribute) |>
+  summarise(n_with = sum(has), mean_with = mean(index[has]),
+            n_without = sum(!has), mean_without = mean(index[!has]))
+at |>
+  dt(colnames = c("Attribute", "Pies with", "Mean index with", "Pies without", "Mean index without"),
+     bars = c(
+       bar_cols(at, c("mean_with", "mean_without"), color = pal[["brick"]],
+                max = max(at$mean_with, at$mean_without), ref = 1),
+       bar_cols(at, c("n_with", "n_without"), color = pal[["navy"]], digits = 0)
+     ))
+```
+
+:::
+
+With about `r nrow(attr_df)` pies, where the two intervals overlap heavily the data can't tell the difference from luck. Watch the small groups: only a handful of pies skipped a homemade filling or were hand pies, so those bars are especially uncertain.
+
+## Did sweet or savory pies win the day?
+
+The bar is the share of the meeting's points that went to savory pies; the diamond is the share of pies that were savory. When the bar is taller than the diamond, savory pies punched above their weight that day.
+
+```{r}
+#| label: savory-meeting
+plot_ly(mtg_stats, x = ~label) |>
+  add_bars(y = ~savory_point_share, name = "Savory share of points", marker = list(color = pal[["gold"]]),
+           text = ~paste0(mlab(mtg), "<br>Savory pies: ", scales::percent(savory_pie_share, 1),
+                          " of the field, ", scales::percent(savory_point_share, 1), " of the points"),
+           hoverinfo = "text", textposition = "none") |>
+  add_markers(y = ~savory_pie_share, name = "Savory share of pies",
+              marker = list(color = pal[["navy"]], size = 12, symbol = "diamond"), hoverinfo = "none") |>
+  layout(xaxis = list(title = "", categoryorder = "array", categoryarray = mtg_stats$label),
+         yaxis = list(title = "", tickformat = ".0%", range = c(0, 1)),
+         legend = list(orientation = "h", y = -0.15))
+```
+
+```{=html}
+<div class="gp-part-seal" aria-hidden="true"><svg viewBox="0 0 200 200" xmlns="http://www.w3.org/2000/svg"><path d="M194.0,100.0 L193.2,103.3 L191.0,106.4 L188.3,109.3 L185.9,112.1 L184.7,114.9 L184.9,118.0 L186.1,121.5 L187.7,125.1 L188.7,128.8 L188.3,132.1 L186.4,134.9 L183.3,137.1 L179.8,138.9 L176.6,140.7 L174.5,143.0 L173.6,146.0 L173.6,149.6 L173.8,153.6 L173.5,157.4 L172.0,160.4 L169.3,162.4 L165.6,163.4 L161.7,163.9 L158.1,164.5 L155.3,165.9 L153.4,168.4 L152.2,171.8 L151.0,175.6 L149.4,179.1 L147.0,181.4 L143.8,182.3 L140.0,182.0 L136.1,181.1 L132.5,180.4 L129.4,180.8 L126.8,182.5 L124.5,185.3 L122.1,188.5 L119.4,191.2 L116.3,192.6 L113.0,192.3 L109.5,190.7 L106.2,188.5 L103.0,186.7 L100.0,186.0 L97.0,186.7 L93.8,188.5 L90.5,190.7 L87.0,192.3 L83.7,192.6 L80.6,191.2 L77.9,188.5 L75.5,185.3 L73.2,182.5 L70.6,180.8 L67.5,180.4 L63.9,181.1 L60.0,182.0 L56.2,182.3 L53.0,181.4 L50.6,179.1 L49.0,175.6 L47.8,171.8 L46.6,168.4 L44.7,165.9 L41.9,164.5 L38.3,163.9 L34.4,163.4 L30.7,162.4 L28.0,160.4 L26.5,157.4 L26.2,153.6 L26.4,149.6 L26.4,146.0 L25.5,143.0 L23.4,140.7 L20.2,138.9 L16.7,137.1 L13.6,134.9 L11.7,132.1 L11.3,128.8 L12.3,125.1 L13.9,121.5 L15.1,118.0 L15.3,114.9 L14.1,112.1 L11.7,109.3 L9.0,106.4 L6.8,103.3 L6.0,100.0 L6.8,96.7 L9.0,93.6 L11.7,90.7 L14.1,87.9 L15.3,85.1 L15.1,82.0 L13.9,78.5 L12.3,74.9 L11.3,71.2 L11.7,67.9 L13.6,65.1 L16.7,62.9 L20.2,61.1 L23.4,59.3 L25.5,57.0 L26.4,54.0 L26.4,50.4 L26.2,46.4 L26.5,42.6 L28.0,39.6 L30.7,37.6 L34.4,36.6 L38.3,36.1 L41.9,35.5 L44.7,34.1 L46.6,31.6 L47.8,28.2 L49.0,24.4 L50.6,20.9 L53.0,18.6 L56.2,17.7 L60.0,18.0 L63.9,18.9 L67.5,19.6 L70.6,19.2 L73.2,17.5 L75.5,14.7 L77.9,11.5 L80.6,8.8 L83.7,7.4 L87.0,7.7 L90.5,9.3 L93.8,11.5 L97.0,13.3 L100.0,14.0 L103.0,13.3 L106.2,11.5 L109.5,9.3 L113.0,7.7 L116.3,7.4 L119.4,8.8 L122.1,11.5 L124.5,14.7 L126.8,17.5 L129.4,19.2 L132.5,19.6 L136.1,18.9 L140.0,18.0 L143.8,17.7 L147.0,18.6 L149.4,20.9 L151.0,24.4 L152.2,28.2 L153.4,31.6 L155.3,34.1 L158.1,35.5 L161.7,36.1 L165.6,36.6 L169.3,37.6 L172.0,39.6 L173.5,42.6 L173.8,46.4 L173.6,50.4 L173.6,54.0 L174.5,57.0 L176.6,59.3 L179.8,61.1 L183.3,62.9 L186.4,65.1 L188.3,67.9 L188.7,71.2 L187.7,74.9 L186.1,78.5 L184.9,82.0 L184.7,85.1 L185.9,87.9 L188.3,90.7 L191.0,93.6 L193.2,96.7 L194.0,100.0Z" fill="#F5EEDF" stroke="#C65A4B" stroke-width="5" stroke-linejoin="round"/><path d="M167.0,100.0 L167.5,102.4 L168.9,104.8 L170.5,107.4 L171.7,110.1 L171.9,112.7 L170.8,115.1 L168.8,117.2 L166.4,119.0 L164.3,120.9 L163.0,122.9 L162.7,125.3 L163.1,128.1 L163.7,131.1 L163.9,134.0 L163.2,136.5 L161.4,138.4 L158.8,139.7 L155.9,140.6 L153.2,141.6 L151.3,143.1 L150.2,145.2 L149.7,148.0 L149.3,151.0 L148.5,153.8 L146.9,155.9 L144.6,157.1 L141.7,157.4 L138.6,157.3 L135.8,157.3 L133.5,158.0 L131.7,159.7 L130.3,162.1 L128.8,164.8 L127.1,167.2 L125.0,168.6 L122.4,168.9 L119.6,168.2 L116.7,167.0 L114.0,166.1 L111.6,166.0 L109.4,166.9 L107.2,168.7 L104.9,170.8 L102.5,172.4 L100.0,173.0 L97.5,172.4 L95.1,170.8 L92.8,168.7 L90.6,166.9 L88.4,166.0 L86.0,166.1 L83.3,167.0 L80.4,168.2 L77.6,168.9 L75.0,168.6 L72.9,167.2 L71.2,164.8 L69.7,162.1 L68.3,159.7 L66.5,158.0 L64.2,157.3 L61.4,157.3 L58.3,157.4 L55.4,157.1 L53.1,155.9 L51.5,153.8 L50.7,151.0 L50.3,148.0 L49.8,145.2 L48.7,143.1 L46.8,141.6 L44.1,140.6 L41.2,139.7 L38.6,138.4 L36.8,136.5 L36.1,134.0 L36.3,131.1 L36.9,128.1 L37.3,125.3 L37.0,122.9 L35.7,120.9 L33.6,119.0 L31.2,117.2 L29.2,115.1 L28.1,112.7 L28.3,110.1 L29.5,107.4 L31.1,104.8 L32.5,102.4 L33.0,100.0 L32.5,97.6 L31.1,95.2 L29.5,92.6 L28.3,89.9 L28.1,87.3 L29.2,84.9 L31.2,82.8 L33.6,81.0 L35.7,79.1 L37.0,77.1 L37.3,74.7 L36.9,71.9 L36.3,68.9 L36.1,66.0 L36.8,63.5 L38.6,61.6 L41.2,60.3 L44.1,59.4 L46.8,58.4 L48.7,56.9 L49.8,54.8 L50.3,52.0 L50.7,49.0 L51.5,46.2 L53.1,44.1 L55.4,42.9 L58.3,42.6 L61.4,42.7 L64.2,42.7 L66.5,42.0 L68.3,40.3 L69.7,37.9 L71.2,35.2 L72.9,32.8 L75.0,31.4 L77.6,31.1 L80.4,31.8 L83.3,33.0 L86.0,33.9 L88.4,34.0 L90.6,33.1 L92.8,31.3 L95.1,29.2 L97.5,27.6 L100.0,27.0 L102.5,27.6 L104.9,29.2 L107.2,31.3 L109.4,33.1 L111.6,34.0 L114.0,33.9 L116.7,33.0 L119.6,31.8 L122.4,31.1 L125.0,31.4 L127.1,32.8 L128.8,35.2 L130.3,37.9 L131.7,40.3 L133.5,42.0 L135.8,42.7 L138.6,42.7 L141.7,42.6 L144.6,42.9 L146.9,44.1 L148.5,46.2 L149.3,49.0 L149.7,52.0 L150.2,54.8 L151.3,56.9 L153.2,58.4 L155.9,59.4 L158.8,60.3 L161.4,61.6 L163.2,63.5 L163.9,66.0 L163.7,68.9 L163.1,71.9 L162.7,74.7 L163.0,77.1 L164.3,79.1 L166.4,81.0 L168.8,82.8 L170.8,84.9 L171.9,87.3 L171.7,89.9 L170.5,92.6 L168.9,95.2 L167.5,97.6 L167.0,100.0Z" fill="none" stroke="#C65A4B" stroke-width="2.5"/><g stroke="#C65A4B" stroke-width="2.5" stroke-linecap="round"><line x1="176.0" y1="100.0" x2="183.0" y2="100.0"/><line x1="175.6" y1="107.9" x2="182.5" y2="108.7"/><line x1="174.3" y1="115.8" x2="181.2" y2="117.3"/><line x1="172.3" y1="123.5" x2="178.9" y2="125.6"/><line x1="169.4" y1="130.9" x2="175.8" y2="133.8"/><line x1="165.8" y1="138.0" x2="171.9" y2="141.5"/><line x1="161.5" y1="144.7" x2="167.1" y2="148.8"/><line x1="156.5" y1="150.9" x2="161.7" y2="155.5"/><line x1="150.9" y1="156.5" x2="155.5" y2="161.7"/><line x1="144.7" y1="161.5" x2="148.8" y2="167.1"/><line x1="138.0" y1="165.8" x2="141.5" y2="171.9"/><line x1="130.9" y1="169.4" x2="133.8" y2="175.8"/><line x1="123.5" y1="172.3" x2="125.6" y2="178.9"/><line x1="115.8" y1="174.3" x2="117.3" y2="181.2"/><line x1="107.9" y1="175.6" x2="108.7" y2="182.5"/><line x1="100.0" y1="176.0" x2="100.0" y2="183.0"/><line x1="92.1" y1="175.6" x2="91.3" y2="182.5"/><line x1="84.2" y1="174.3" x2="82.7" y2="181.2"/><line x1="76.5" y1="172.3" x2="74.4" y2="178.9"/><line x1="69.1" y1="169.4" x2="66.2" y2="175.8"/><line x1="62.0" y1="165.8" x2="58.5" y2="171.9"/><line x1="55.3" y1="161.5" x2="51.2" y2="167.1"/><line x1="49.1" y1="156.5" x2="44.5" y2="161.7"/><line x1="43.5" y1="150.9" x2="38.3" y2="155.5"/><line x1="38.5" y1="144.7" x2="32.9" y2="148.8"/><line x1="34.2" y1="138.0" x2="28.1" y2="141.5"/><line x1="30.6" y1="130.9" x2="24.2" y2="133.8"/><line x1="27.7" y1="123.5" x2="21.1" y2="125.6"/><line x1="25.7" y1="115.8" x2="18.8" y2="117.3"/><line x1="24.4" y1="107.9" x2="17.5" y2="108.7"/><line x1="24.0" y1="100.0" x2="17.0" y2="100.0"/><line x1="24.4" y1="92.1" x2="17.5" y2="91.3"/><line x1="25.7" y1="84.2" x2="18.8" y2="82.7"/><line x1="27.7" y1="76.5" x2="21.1" y2="74.4"/><line x1="30.6" y1="69.1" x2="24.2" y2="66.2"/><line x1="34.2" y1="62.0" x2="28.1" y2="58.5"/><line x1="38.5" y1="55.3" x2="32.9" y2="51.2"/><line x1="43.5" y1="49.1" x2="38.3" y2="44.5"/><line x1="49.1" y1="43.5" x2="44.5" y2="38.3"/><line x1="55.3" y1="38.5" x2="51.2" y2="32.9"/><line x1="62.0" y1="34.2" x2="58.5" y2="28.1"/><line x1="69.1" y1="30.6" x2="66.2" y2="24.2"/><line x1="76.5" y1="27.7" x2="74.4" y2="21.1"/><line x1="84.2" y1="25.7" x2="82.7" y2="18.8"/><line x1="92.1" y1="24.4" x2="91.3" y2="17.5"/><line x1="100.0" y1="24.0" x2="100.0" y2="17.0"/><line x1="107.9" y1="24.4" x2="108.7" y2="17.5"/><line x1="115.8" y1="25.7" x2="117.3" y2="18.8"/><line x1="123.5" y1="27.7" x2="125.6" y2="21.1"/><line x1="130.9" y1="30.6" x2="133.8" y2="24.2"/><line x1="138.0" y1="34.2" x2="141.5" y2="28.1"/><line x1="144.7" y1="38.5" x2="148.8" y2="32.9"/><line x1="150.9" y1="43.5" x2="155.5" y2="38.3"/><line x1="156.5" y1="49.1" x2="161.7" y2="44.5"/><line x1="161.5" y1="55.3" x2="167.1" y2="51.2"/><line x1="165.8" y1="62.0" x2="171.9" y2="58.5"/><line x1="169.4" y1="69.1" x2="175.8" y2="66.2"/><line x1="172.3" y1="76.5" x2="178.9" y2="74.4"/><line x1="174.3" y1="84.2" x2="181.2" y2="82.7"/><line x1="175.6" y1="92.1" x2="182.5" y2="91.3"/></g><text x="100" y="100" text-anchor="middle" dominant-baseline="central" class="gp-part-num">3</text></svg></div>
+```
+
+# What happened at the meetings?
+
+How each meeting played out as a contest: how the vote unfolded round by round, whether there was a runaway winner or a tight pack, whether voters agreed with each other, and whether the host had an edge.
+
+## How did each race unfold?
+
+Pick a meeting from the menu (the latest is shown first). Single-vote meetings show a plain bar chart of votes. Ranked-choice meetings show two charts:
+
+* **How the ballots ranked each pie**: every pie's first, second and third choices, with the eventual winner marked ★.
+* **How the decision unfolded**: each column is a round, and the bands show where each ballot's vote sat. Brick is the eventual winner, gold marks pies knocked out after that round, navy pies carry on, and grey is ballots with no remaining choices. Meetings won outright in round one skip this chart, because no votes were transferred.
+
+Meeting 1 had no vote.
+
+```{r}
+#| label: sankey-fn
+sankey_for <- function(m) {
+  res <- irv[[as.character(m)]]
+  elim <- res$standings |> filter(!is_winner) |> select(pie_id, last_round)
+  fl <- res$flows |>
+    mutate(node = if_else(is.na(pie_id), "No choices left", unname(pname[as.character(pie_id)])))
+  nr <- max(fl$round)
+  nodes <- fl |> count(round, pie_id, node) |>
+    left_join(elim, by = "pie_id") |>
+    mutate(id = row_number() - 1,
+           color = case_when(is.na(pie_id) ~ pal[["grey"]],
+                             pie_id == res$winner ~ pal[["brick"]],
+                             last_round == round ~ pal[["gold"]],
+                             TRUE ~ pal[["navy"]]),
+           # Name pies only in the first and last rounds so labels don't collide;
+           # middle rounds show the count (hover for the name)
+           label = if_else(round %in% c(1, nr), paste0(node, " (", n, ")"), paste0("(", n, ")")),
+           full = paste0(node, " (", n, ")"))
+  links <- fl |> filter(round < nr) |>
+    inner_join(fl |> mutate(round = round - 1), by = c("ballot", "round"), suffix = c("", "_to")) |>
+    count(round, node, node_to) |>
+    left_join(select(nodes, round, node, source = id, color), by = c("round", "node")) |>
+    left_join(nodes |> transmute(round = round - 1, node_to = node, target = id), by = c("round", "node_to")) |>
+    mutate(color = paste0(color, "59"))
+  plot_ly(type = "sankey", arrangement = "snap",
+          textfont = list(family = brand_font, color = pal[["navy"]], size = 12),
+          node = list(label = nodes$label, color = nodes$color, pad = 18, thickness = 16,
+                      customdata = paste0(nodes$full, "<br>Round ", nodes$round, " · ", mlab(m)),
+                      hovertemplate = "%{customdata}<extra></extra>"),
+          link = list(source = links$source, target = links$target, value = links$n, color = links$color)) |>
+    layout(annotations = map(seq_len(nr), \(r) list(
+      x = (r - 1) / max(nr - 1, 1), y = 1.07, xref = "paper", yref = "paper",
+      text = paste("Round", r), showarrow = FALSE,
+      xanchor = c("left", "center", "right")[1 + (r > 1) + (r == nr & nr > 1)])),
+      margin = list(t = 40)) |>
+    brand_plotly()
+}
+
+# Bar chart of votes, for single-vote meetings and ranked-choice meetings won in round one
+votes_bar <- function(m) {
+  d <- pie_scores |> filter(mtg == m) |> arrange(first) |>
+    mutate(lab = paste0(pie, " · ", word(member, 1)))
+  plot_ly(d, x = ~first, y = ~lab, type = "bar", orientation = "h",
+          marker = list(color = if_else(d$wbp_winner, pal[["brick"]], pal[["navy"]])),
+          text = ~hover, hoverinfo = "text", textposition = "none") |>
+    layout(xaxis = list(title = if (m %in% rcv_mtgs) "First-choice votes" else "Votes", dtick = 1),
+           yaxis = list(title = "", categoryorder = "array", categoryarray = d$lab),
+           margin = list(l = 10)) |>
+    brand_plotly()
+}
+
+# Horizontal stacked bars of first / second / third choices, ranked-choice meetings
+rank_bar <- function(m) {
+  d <- pie_scores |> filter(mtg == m) |>
+    select(pie_id, pie, member, points, wbp_winner) |>
+    left_join(ballots |> filter(mtg == m) |> count(pie_id, rank), by = "pie_id") |>
+    complete(nesting(pie_id, pie, member, points, wbp_winner), rank = 1:3, fill = list(n = 0L)) |>
+    filter(!is.na(rank)) |>
+    mutate(lab = paste0(if_else(wbp_winner, "★ ", ""), pie, " · ", word(member, 1)),
+           choice = factor(c("1st choice", "2nd choice", "3rd choice")[rank],
+                           c("1st choice", "2nd choice", "3rd choice")))
+  ord <- d |> distinct(lab, points) |> arrange(points) |> pull(lab)
+  n_bal <- n_distinct(ballots$ballot[ballots$mtg == m])
+  plot_ly(d, x = ~n, y = ~lab, color = ~choice, type = "bar", orientation = "h",
+          colors = c(`1st choice` = pal[["brick"]], `2nd choice` = pal[["gold"]], `3rd choice` = pal[["grey"]]),
+          text = ~paste0("<b>", pie, "</b><br>", member, "<br>", mlab(m), "<br>", choice, " on ", n,
+                         " of ", n_bal, " ballots"),
+          hoverinfo = "text", textposition = "none") |>
+    layout(barmode = "stack",
+           xaxis = list(title = "Ballots", dtick = 1),
+           yaxis = list(title = "", categoryorder = "array", categoryarray = ord),
+           legend = list(orientation = "h", y = -0.3, traceorder = "normal"),
+           margin = list(l = 10)) |>
+    brand_plotly()
+}
+
+race_note <- function(m) {
+  s <- filter(mtg_stats, mtg == m)
+  if (!m %in% rcv_mtgs) {
+    return(glue::glue("Single vote per person. {s$winner} ({s$winner_baker}) took {scales::percent(s$winner_share, 1)} of the votes."))
+  }
+  if (s$rounds == 1) {
+    return(glue::glue("{s$winner} ({s$winner_baker}) won outright in round one with {scales::percent(s$first_round_share, 1)} of first choices."))
+  }
+  glue::glue("No pie had a majority of first choices (the leader had {scales::percent(s$first_round_share, 1)}), so it took {s$rounds} rounds of transfers before {s$winner} ({s$winner_baker}) won.")
+}
+```
+
+```{r}
+#| label: races
+#| output: asis
+race_mtgs <- sort(unique(pie_scores$mtg), decreasing = TRUE)
+cat('<div class="race-picker"><label for="race-select">Meeting</label> <select id="race-select">',
+    paste0('<option value="', race_mtgs, '">', mlab(race_mtgs), '</option>', collapse = ""),
+    '</select></div>\n\n', sep = "")
+for (m in race_mtgs) {
+  s <- filter(mtg_stats, mtg == m)
+  cat('\n\n<div class="race-panel" data-mtg="', m, '">\n\n', sep = "")
+  cat('<p class="race-note"><strong>', mdate[as.character(m)], '.</strong> ', race_note(m), '</p>\n\n', sep = "")
+  if (m %in% rcv_mtgs) {
+    cat('<h3 class="race-sub">How the ballots ranked each pie</h3>\n\n')
+    print(htmltools::tagList(rank_bar(m)))
+    if (s$rounds > 1) {
+      cat('\n\n<h3 class="race-sub">How the decision unfolded</h3>\n\n')
+      print(htmltools::tagList(sankey_for(m)))
+    }
+  } else {
+    print(htmltools::tagList(votes_bar(m)))
+  }
+  cat('\n\n</div>\n\n')
+}
+# Show only the selected meeting. Every panel renders first so the charts size
+# correctly, then the others are hidden once the page has loaded.
+cat('
+<script>
+(function () {
+  function showRace(m) {
+    document.querySelectorAll(".race-panel").forEach(function (p) {
+      p.style.display = (p.dataset.mtg === String(m)) ? "" : "none";
+    });
+    window.dispatchEvent(new Event("resize"));
+  }
+  window.addEventListener("load", function () {
+    var sel = document.getElementById("race-select");
+    if (!sel) return;
+    sel.addEventListener("change", function () { showRace(sel.value); });
+    showRace(sel.value);
+  });
+})();
+</script>
+')
+```
+
+## Was there a runaway winner or a tight pack?
+
+Every pie at every meeting, placed by its index so meetings of different sizes compare fairly. The winner is drawn as a pie. A runaway meeting has the pie far above everything else; a tight meeting has several pies bunched near the top. Each box covers the middle half of that meeting's pies, with the line at the median; the whiskers run to the highest and lowest pies.
+
+```{r}
+#| label: meeting-spread-fn
+set.seed(7)
+ms <- pie_scores |> mutate(x = mtg + runif(n(), -0.12, 0.12))
+others <- filter(ms, !wbp_winner)
+winners <- filter(ms, wbp_winner)
+ms_xr <- c(min(ms$mtg) - 0.6, max(ms$mtg) + 0.6)
+ms_yr <- c(-0.25, max(ms$index) + 0.35)
+win_px <- 30
+
+spread_chart <- function(kind = c("violin", "box", "dots")) {
+  kind <- match.arg(kind)
+  p <- plot_ly()
+  if (kind == "violin") {
+    p <- add_trace(p, data = ms, x = ~mtg, y = ~index, type = "violin", name = "Spread",
+                   points = FALSE, width = 0.8, spanmode = "hard", scalemode = "width",
+                   fillcolor = "rgba(28,39,66,0.12)", line = list(color = pal[["navy"]], width = 1),
+                   meanline = list(visible = FALSE), box = list(visible = FALSE),
+                   hoverinfo = "skip", showlegend = FALSE)
+  }
+  if (kind == "box") {
+    p <- add_trace(p, data = ms, x = ~mtg, y = ~index, type = "box", name = "Spread",
+                   boxpoints = FALSE, width = 0.5, fillcolor = "rgba(28,39,66,0.12)",
+                   line = list(color = pal[["navy"]], width = 1.2),
+                   hoverinfo = "skip", showlegend = FALSE)
+  }
+  imgs <- c(
+    pmap(list(winners$mtg, winners$index), \(xx, yy) list(
+      source = pie_img, xref = "x", yref = "y", x = xx, y = yy,
+      sizex = win_px * diff(ms_xr) / 680, sizey = win_px * diff(ms_yr) / 400,
+      xanchor = "center", yanchor = "middle", sizing = "contain", layer = "above")),
+    list(list(source = pie_img, xref = "paper", yref = "paper", x = 0.215, y = -0.3,
+              sizex = 0.045, sizey = 0.045, xanchor = "center", yanchor = "middle", sizing = "contain")))
+  p |>
+    add_markers(data = others, x = ~x, y = ~index, name = "Other pies",
+                marker = list(color = pal[["navy"]], size = 9, opacity = 0.5),
+                text = ~hover, hoverinfo = "text") |>
+    # Invisible markers under the winners' pies carry their hover text
+    add_markers(data = winners, x = ~mtg, y = ~index, name = "Winner", showlegend = FALSE,
+                marker = list(size = win_px, opacity = 0), text = ~hover, hoverinfo = "text") |>
+    layout(xaxis = list(title = "Meeting", tickvals = sort(unique(ms$mtg)), zeroline = FALSE, range = ms_xr),
+           yaxis = list(title = "Index (1.0 = average pie at its meeting)", range = ms_yr),
+           images = imgs, shapes = list(hline(1)),
+           showlegend = TRUE,
+           legend = list(orientation = "h", x = 0, xanchor = "left", y = -0.3, yanchor = "middle"),
+           margin = list(b = 120),
+           annotations = list(list(text = "Winner", x = 0.235, xref = "paper", xanchor = "left",
+                                   y = -0.3, yref = "paper", yanchor = "middle", showarrow = FALSE)))
+}
+```
+
+```{r}
+#| label: meeting-spread-box
+#| fig-height: 6
+spread_chart("box")
+```
+
+The chart below boils each meeting down to two numbers. **Winning margin** is the gap between the winner's and runner-up's share of the points. **Real contenders** counts how many pies the points were effectively split between: 1 means one pie took everything; a number close to the field size means points were spread evenly. Diamonds are invitationals.
+
+::: {.panel-tabset}
+
+### Chart
+
+```{r}
+#| label: meeting-shape
+plot_ly(mtg_stats, x = ~margin, y = ~contenders, type = "scatter", mode = "markers+text",
+        text = ~label, textposition = "top center", textfont = list(size = 11),
+        color = ~style, colors = c(Runaway = pal[["brick"]], `Clear but contested` = pal[["gold"]],
+                                   `Photo finish` = pal[["navy"]]),
+        symbol = ~if_else(invitational, "Invitational", "Regular"),
+        symbols = c(Invitational = "diamond", Regular = "circle"),
+        marker = list(size = 14, line = list(color = pal[["navy"]], width = 1)),
+        hovertext = ~paste0("<b>", mlab(mtg), "</b>: ", winner, " (", winner_baker, ")",
+                            "<br>Winner took ", scales::percent(winner_share, 1), " of points, runner-up ",
+                            scales::percent(runner_up_share, 1),
+                            "<br>", round(contenders, 1), " real contenders among ", n_pies, " pies",
+                            "<br>", scales::percent(shutouts, 1), " of pies got no votes"),
+        hoverinfo = "text") |>
+  layout(xaxis = list(title = "Winning margin (share of points)", tickformat = ".0%"),
+         yaxis = list(title = "Real contenders"), showlegend = FALSE)
+```
+
+### Table
+
+**Winner's share** and **margin** are shares of the meeting's points; **no votes** is the share of pies nobody voted for; **leader, round 1** is the top pie's share of first choices (the dotted line marks the 50% needed to win outright); **agreement** is the ballot overlap described below. Rounds, leader and agreement only apply to ranked-choice meetings (4 onward).
+
+```{r}
+#| label: meeting-table
+#| column: page-right
+mt_tbl <- mtg_stats |>
+  transmute(mtg, n_pies, voters,
+            winner = paste0(winner, " · ", word(winner_baker, 1)),
+            winner_share, margin, contenders, shutouts, rounds, first_round_share, agreement)
+mt_tbl |>
+  dt(colnames = c("Mtg", "Pies", "Voters", "Winner", "Winner's share",
+                  "Margin", "Real contenders", "No votes", "Rounds",
+                  "Leader, round 1", "Agreement"),
+     bars = c(
+       bar_cols(mt_tbl, c("winner_share", "margin", "shutouts"), color = pal[["brick"]],
+                max = max(mt_tbl$winner_share, mt_tbl$shutouts), pct = TRUE, digits = 0),
+       bar_cols(mt_tbl, "contenders", color = pal[["gold"]], digits = 1),
+       # Dotted line on the leader's share marks the 50% needed to win outright
+       bar_cols(mt_tbl, "first_round_share", color = pal[["navy"]], max = 1, pct = TRUE, digits = 0, ref = 0.5),
+       bar_cols(mt_tbl, "agreement", color = pal[["navy"]], max = 1, pct = TRUE, digits = 0)
+     ))
+```
+
+:::
+
+The most lopsided result was **meeting `r runaway$mtg`**, where `r runaway$winner` beat the runner-up by `r scales::percent(runaway$margin, 1)` of all points. The tightest was **meeting `r tightest$mtg`**, decided by `r scales::percent(tightest$margin, 1)` (`r tightest$winner`). Single-vote and ranked-choice meetings aren't perfectly comparable here, because ranked ballots spread points across three pies and so naturally produce smaller margins.
+
+## Did voters agree with each other?
+
+Ranked-choice meetings only. **Ballot agreement** is the average overlap between any two ballots' sets of ranked pies: 100% would mean every voter picked the same three pies, 0% that no two ballots shared a pie. The dot shows how often a single round was enough.
+
+```{r}
+#| label: agreement
+ag <- mtg_stats |> filter(!is.na(agreement))
+plot_ly(ag) |>
+  add_bars(x = ~label, y = ~agreement, marker = list(color = pal[["navy"]]), name = "Ballot agreement",
+           text = ~paste0(mlab(mtg), "<br>Ballot agreement ", scales::percent(agreement, 1),
+                          "<br>Leader had ", scales::percent(first_round_share, 1), " of first choices",
+                          "<br>Decided in ", rounds, " round(s)"),
+           hoverinfo = "text", textposition = "none") |>
+  add_markers(x = ~label, y = ~first_round_share, name = "Leader's first-round share",
+              marker = list(color = pal[["brick"]], size = 12, symbol = "diamond"),
+              hoverinfo = "none") |>
+  layout(xaxis = list(title = "", categoryorder = "array", categoryarray = ag$label),
+         yaxis = list(title = "", tickformat = ".0%", range = c(0, 1)),
+         shapes = list(hline(0.5, pal[["brick"]])), legend = list(orientation = "h", y = -0.15))
+```
+
+Meetings where the brick diamond clears the 50% line were won outright in round one. Meetings with low agreement are the ones where tastes were split and transfers decided the result.
+
+## Does the host have an edge?
+
+The host's pie at each meeting held at someone's house, compared with the meeting average of 1.0.
+
+```{r}
+#| label: host
+plot_ly(host_pies, x = ~paste("Mtg", mtg), y = ~index, type = "bar",
+        marker = list(color = if_else(host_pies$index >= 1, pal[["brick"]], pal[["navy"]])),
+        text = ~paste0(mlab(mtg), " at ", member, "'s<br>", pie, ": index ", round(index, 2),
+                       ", place ", place, " of ", n_pies),
+        hoverinfo = "text", textposition = "none") |>
+  layout(xaxis = list(title = "", categoryorder = "array", categoryarray = paste("Mtg", host_pies$mtg)),
+         yaxis = list(title = "Host's pie index"), shapes = list(hline(1)))
+```
+
+Hosts averaged an index of **`r round(mean(host_pies$index), 2)`** across `r nrow(host_pies)` home meetings and won `r sum(host_pies$wbp_winner)` of them. `r if (mean(host_pies$index) > 1.2) "That's a noticeable home-kitchen advantage, though with this few meetings it could still be chance." else if (mean(host_pies$index) < 0.8) "If anything, hosting seems to be a handicap, perhaps because the host is busy running the party." else "There's no clear home advantage."`
+
+# Appendix
+
+## Where does the data come from?
+
+Everything is read live from the club's two Google Sheets each time this report renders. Nothing is written back.
+
+[Pie database ↗](https://docs.google.com/spreadsheets/d/1E5Gjp5AGwnQZwBhbtzSxUV-1Xzmg2m3CM21MDp4BtHs/edit){.btn .gp-btn target="_blank" rel="noopener"}
+[Voting record ↗](https://docs.google.com/spreadsheets/d/1yI-b0RRTeI3rKStYS4kROWk6-56d7fsMiY6O5swsdW0/edit){.btn .gp-btn target="_blank" rel="noopener"}
+
+* **Pie database:** the Meetings, Pies and Members tabs (who brought what, when, and who won).
+* **Voting record:** one tab per ranked-choice meeting with every ballot and the official round-by-round results.
+
+`r n_distinct(pies$mtg[pies$mtg %in% completed])` completed meetings, `r sum(pies$mtg %in% completed)` pies from `r n_distinct(pies$member)` bakers. Meeting 1 had no vote. Meetings `r paste(pre_mtgs, collapse = " and ")` used one vote per person, and meetings `r min(rcv_mtgs)`–`r max(rcv_mtgs)` used ranked-choice ballots (`r n_distinct(ballots$ballot)` ballots in total).
+
+The ranked-choice re-run reproduces the official winner in **`r sum(check$irv == check$official, na.rm = TRUE)` of `r nrow(check)`** ranked-choice meetings`r if (any(check$irv != check$official, na.rm = TRUE)) paste0(" (mismatch at meeting ", paste(check$mtg[check$irv != check$official], collapse = ", "), ")") else ""`.
+
+### How are pies scored?
+
+Meetings have different numbers of pies and voters, so raw vote counts aren't comparable. Each pie gets an **index**: its share of the meeting's points multiplied by the number of pies. **1.0 means an average pie for that meeting**, 2.0 means twice its fair share.
+
+* Single-vote meetings: points are votes.
+* Ranked-choice meetings: Borda points, 3 for a first choice, 2 for second, 1 for third.
+
+Finish place comes from vote order in single-vote meetings and from the ranked-choice elimination order (re-run below from the raw ballots) in later meetings. Finish percentile runs from 100% (winner) to 0% (last).
+
+```{r}
+#| label: data-code
+#| ref.label: !expr c("load", "rcv-engine", "scores", "shared", "meeting-metrics")
+#| eval: false
+#| code-summary: "Show the data and scoring code"
+```
+
+## Would a different voting system pick a different winner?
+
+Each ranked-choice meeting re-run from the raw ballots under five rules: **instant runoff** (the club's current method), **first choice only**, **Borda** (most 3/2/1 points), **approval** (on the most ballots) and **Condorcet** (beats every other pie head-to-head; blank if none does).
+
+```{r}
+#| label: methods
+pick <- function(df, ...) df |> arrange(...) |> slice(1) |> pull(pie_id)
+
+methods <- map_dfr(rcv_mtgs, \(m) {
+  s <- filter(rcv_scores, mtg == m)
+  b <- filter(ballots, mtg == m)
+  tibble(mtg = m,
+         Official = pick(s, desc(wbp_winner)),
+         IRV = irv[[as.character(m)]]$winner,
+         `First choice` = pick(s, desc(first), desc(appearances)),
+         Borda = pick(s, desc(points), desc(first)),
+         Approval = pick(s, desc(appearances), desc(first)),
+         Condorcet = condorcet_winner(b, s$pie_id))
+})
+
+changes <- methods |>
+  summarise(across(c(`First choice`, Borda, Approval, Condorcet), ~ sum(.x != IRV, na.rm = TRUE)))
+```
+
+Out of `r length(rcv_mtgs)` ranked-choice meetings, the winner would have changed under **first choice only `r changes[["First choice"]]` time(s)**, **Borda `r changes$Borda`**, **approval `r changes$Approval`** and **Condorcet `r changes$Condorcet`**.
+
+::: {.panel-tabset}
+
+### Chart
+
+```{r}
+#| label: methods-chart
+mc <- methods |>
+  pivot_longer(c(`First choice`, Borda, Approval, Condorcet), names_to = "method", values_to = "winner") |>
+  mutate(same = case_when(is.na(winner) ~ "No winner", winner == IRV ~ "Same as IRV", TRUE ~ "Different"),
+         label = if_else(is.na(winner), "none", unname(pname[as.character(winner)])),
+         method = factor(method, c("First choice", "Borda", "Approval", "Condorcet")))
+plot_ly(mc, x = ~factor(paste("Mtg", mtg), paste("Mtg", rcv_mtgs)), y = ~method, color = ~same,
+        colors = c(Different = pal[["brick"]], `No winner` = pal[["grey"]], `Same as IRV` = pal[["navy"]]),
+        type = "scatter", mode = "markers", marker = list(size = 22, symbol = "square"),
+        text = ~paste0(mlab(mtg), " · ", method, "<br>Winner: ", label,
+                       "<br>IRV winner: ", pname[as.character(IRV)]),
+        hoverinfo = "text") |>
+  layout(xaxis = list(title = ""), yaxis = list(title = "", autorange = "reversed"),
+         legend = list(orientation = "h", y = -0.2))
+```
+
+### Table
+
+```{r}
+#| label: methods-table
+methods |>
+  mutate(across(Official:Condorcet, ~ if_else(is.na(.x), "— (no Condorcet winner)", unname(pname[as.character(.x)])))) |>
+  dt(colnames = c("Meeting", "Official", "IRV (re-run)", "First choice", "Borda", "Approval", "Condorcet"))
+```
+
+:::
+
+## How was this analysis done?
+
+* **Index.** Share of the meeting's points × number of pies, so 1.0 is average. Single-vote and Borda points are on the same scale only roughly, so compare the two eras with care.
+* **Placement.** Single-vote meetings rank by votes (ties share a place). Ranked-choice meetings rank by when a pie was eliminated, then first choices, then total support.
+* **Meeting shape.** "Real contenders" is 1 ÷ the sum of squared point shares (the effective number of pies). Meetings are labelled runaway, contested or photo finish by splitting the winning margins into thirds.
+* **Hosts** are read from the Location column ("Rob's House" → Rob). Meetings at other venues are left out of the host chart.
+* **Ballots** are matched to pies by name; small spelling differences between the two sheets are handled automatically, and a warning prints if a ballot column can't be matched.
+* **Invitational meetings** (3 and 8) had more voters; the index already accounts for field size.

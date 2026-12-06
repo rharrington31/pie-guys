@@ -1,0 +1,228 @@
+/*-- scss:defaults --*/
+// Guys & Pies brand
+@import url('https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,700;9..144,900&family=Libre+Franklin:ital,wght@0,400;0,500;0,600;1,400&family=Ultra&display=swap');
+
+$gp-cream: #F5EEDF;
+$gp-navy:  #1C2742;
+$gp-brick: #A8402F;
+$gp-rim:   #C65A4B;
+$gp-gold:  #D9A441;
+$gp-crust: #EADFC8;   // a shade darker than cream, for panels and rules
+
+$body-bg: $gp-cream;
+$body-color: $gp-navy;
+$primary: $gp-brick;
+$secondary: $gp-navy;
+$link-color: $gp-brick;
+$font-family-sans-serif: "Libre Franklin", -apple-system, "Helvetica Neue", Arial, sans-serif;
+$headings-font-family: "Fraunces", Georgia, serif;
+$headings-font-weight: 700;
+$headings-color: $gp-navy;
+$border-color: $gp-crust;
+$code-color: $gp-brick;
+$table-bg: transparent;
+$toc-active-border: $gp-brick;
+
+/*-- scss:rules --*/
+body { font-weight: 400; }
+
+// Masthead with the seal
+.gp-masthead {
+  text-align: center;
+  padding: 1.5rem 0 0.25rem;
+  img { width: 170px; height: auto; }
+  .gp-kicker {
+    font-family: "Ultra", "Fraunces", serif;
+    color: $gp-brick;
+    font-size: 0.95rem;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    margin-top: 0.6rem;
+  }
+}
+
+#title-block-header {
+  text-align: center;
+  border-bottom: 3px double $gp-rim;
+  padding-bottom: 1rem;
+  margin-bottom: 2rem;
+  .title {
+    font-size: 2.3rem;
+    letter-spacing: 0.04em;
+  }
+  .subtitle {
+    font-family: "Libre Franklin", sans-serif;
+    font-style: italic;
+    font-weight: 400;
+    color: $gp-brick;
+  }
+  .quarto-title-meta { grid-template-columns: auto; justify-items: center; }
+}
+
+// Section headings in tracked caps
+h1:not(.title), h2 {
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+h1:not(.title) {
+  font-size: 1.55rem;
+  border-bottom: 2px solid $gp-brick;
+  padding-bottom: 0.35rem;
+  margin-top: 2.8rem;
+}
+h2 { font-size: 1.15rem; color: $gp-brick; }
+
+strong { color: $gp-navy; font-weight: 600; }
+
+// Table of contents
+#TOC, nav#TOC {
+  .nav-link, a { color: $gp-navy; }
+  .nav-link.active { color: $gp-brick; font-weight: 600; }
+}
+#toc-title { font-family: "Fraunces", serif; text-transform: uppercase; letter-spacing: 0.1em; }
+
+// Folded code
+details.code-fold > summary { color: $gp-brick; font-size: 0.85rem; }
+div.sourceCode { background-color: $gp-crust; border: none; }
+
+// Tabs (Sankey panel)
+.panel-tabset .nav-tabs .nav-link {
+  color: $gp-navy;
+  font-family: "Fraunces", serif;
+  letter-spacing: 0.04em;
+}
+.panel-tabset .nav-tabs .nav-link.active {
+  color: $gp-brick;
+  background-color: $gp-cream;
+  border-color: $gp-crust $gp-crust $gp-cream;
+}
+
+// DT tables
+table.dataTable {
+  background: transparent;
+  color: $gp-navy;
+  thead th {
+    font-family: "Libre Franklin", sans-serif;
+    font-weight: 600;
+    border-bottom: 2px solid $gp-brick !important;
+  }
+  tbody tr { background-color: transparent !important; }
+  tbody tr:hover { background-color: $gp-crust !important; }
+}
+.dataTables_wrapper .dataTables_paginate .paginate_button.current {
+  background: $gp-crust !important;
+  border-color: $gp-crust !important;
+}
+
+// Plotly toolbar blends into the page
+.js-plotly-plot .plotly .modebar { background: transparent !important; }
+
+// Meeting picker for "How each race unfolded"
+.race-picker {
+  margin: 1rem 0 1.25rem;
+  label {
+    font-family: "Fraunces", serif;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    margin-right: 0.5rem;
+  }
+  select {
+    font-family: "Libre Franklin", sans-serif;
+    color: $gp-navy;
+    background-color: $gp-cream;
+    border: 2px solid $gp-brick;
+    border-radius: 6px;
+    padding: 0.35rem 0.6rem;
+    min-width: 16rem;
+  }
+}
+.race-note { font-size: 1.05rem; }
+h3.race-sub {
+  font-size: 1rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: $gp-brick;
+  margin-top: 1.5rem;
+}
+
+// In-cell bars in tables
+table.dataTable { font-size: 0.85rem; }
+table.dataTable thead th, table.dataTable tbody td { padding-left: 0.45rem; padding-right: 0.45rem; }
+table.dataTable tbody td:first-child { white-space: nowrap; }
+td.dt-cellbar { white-space: nowrap; }
+.cellbar { display: flex; align-items: center; gap: 0.35rem; }
+.cellbar-track {
+  position: relative; flex: 0 0 2.8rem; height: 0.75rem;
+  background: rgba($gp-navy, 0.06); border-radius: 2px;
+}
+.cellbar-fill { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 2px; }
+.cellbar-ref {
+  position: absolute; top: -0.15rem; bottom: -0.15rem; width: 0;
+  border-left: 1.5px dotted $gp-navy;
+}
+.cellbar-num { font-variant-numeric: tabular-nums; min-width: 1.9rem; text-align: right; }
+
+// Data source buttons
+a.btn.gp-btn {
+  font-family: "Fraunces", serif;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  font-size: 0.85rem;
+  color: $gp-cream;
+  background-color: $gp-brick;
+  border: 2px solid #6E2519;
+  border-radius: 6px;
+  padding: 0.5rem 1rem;
+  margin: 0.25rem 0.5rem 0.75rem 0;
+  text-decoration: none;
+  &:hover, &:focus { background-color: #6E2519; color: $gp-cream; }
+}
+
+// Tapered rules under headings, after the line beneath "GUYS & PIES" in the
+// seal: thick in the middle, tapering to points at both ends
+@function gp-taper($color) {
+  @return url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 6' preserveAspectRatio='none'%3E%3Cpath d='M0 3 C 20 1.2, 80 0, 100 3 C 80 6, 20 4.8, 0 3 Z' fill='#{$color}'/%3E%3C/svg%3E");
+}
+h1:not(.title), h2 {
+  border-bottom: none !important;
+  position: relative;
+  padding-bottom: 0.55rem;
+}
+h1:not(.title)::after, h2::after {
+  content: "";
+  position: absolute;
+  left: 0; right: 0; bottom: 0;
+  background-repeat: no-repeat;
+  background-size: 100% 100%;
+}
+h1:not(.title)::after { height: 5px; background-image: gp-taper("%23A8402F"); }
+h2::after { height: 3px; background-image: gp-taper("%23C65A4B"); opacity: 0.7; }
+
+// Centered section headings
+h1:not(.title), h2 { text-align: center; }
+// Keep the table-of-contents title plain (it is an h2 too)
+#toc-title { text-align: left; padding-bottom: 0; }
+#toc-title::after { display: none; }
+
+
+// Three-part structure: h1 = part (with a numbered seal above), h2 = section
+.gp-part-seal { text-align: center; margin: 4.5rem 0 0.25rem; }
+.gp-part-seal svg { width: 92px; height: 92px; }
+.gp-part-num {
+  font-family: "Fraunces", Georgia, serif;
+  font-weight: 900;
+  font-variation-settings: "opsz" 144;
+  font-size: 104px;
+  fill: $gp-brick;
+}
+h1:not(.title) { font-size: 1.9rem; margin-top: 0.5rem; letter-spacing: 0.1em; }
+h1:not(.title)::after { height: 6px; }
+h2 { font-size: 1.3rem; color: $gp-navy; margin-top: 2.8rem; }
+h2::after { height: 4px; background-image: gp-taper("%23A8402F"); opacity: 1; }
+h3 { font-size: 1.05rem; color: $gp-brick; text-transform: uppercase; letter-spacing: 0.08em; }
+#toc-title { font-size: 0.95rem; }
+
+// Collapsible keyword rules under the profile heatmap
+details.gp-rules { margin: 0.5rem 0 1.5rem; }
+details.gp-rules > summary { color: $gp-brick; cursor: pointer; font-size: 0.9rem; }
+details.gp-rules table { font-size: 0.85rem; margin-top: 0.5rem; }
