@@ -904,7 +904,7 @@ What the pies themselves have in common: the ingredients and styles that score w
 
 ## Does what goes into a pie matter?
 
-The same twelve traits as [What does each baker usually make?](#what-does-each-baker-usually-make): what the sheet records, plus hand pies and the flavour families tagged from names and notes. For each trait, the bars compare the average index of pies that have it with pies that don't. The thin lines are 95% intervals, and the dotted line marks 1.0, an average pie.
+The same twelve traits as [What does each baker usually make?](#what-does-each-baker-usually-make): what the sheet records, plus hand pies and the flavour families tagged from names and notes. Use **Sort by** to order the traits alphabetically, by the with or without score, or by the gap between them. For each trait, the bars compare the average index of pies that have it with pies that don't. The thin lines are 95% intervals, and the dotted line marks 1.0, an average pie.
 
 ```{r}
 #| label: attributes
@@ -944,13 +944,36 @@ for (g in rev(levels(attr_means$group))) {
                                "<br>", n, " pies"),
                 hoverinfo = "text", textposition = "none")
 }
+# Sort options. Plotly draws the first category at the bottom, so each order
+# runs from the bottom up: highest value (or A) ends up at the top.
+attr_wide <- attr_means |> select(attribute, group, mean) |>
+  pivot_wider(names_from = group, values_from = mean) |>
+  mutate(diff = With - Without)
+attr_orders <- list(
+  "Alphabetical"       = sort(attr_wide$attribute, decreasing = TRUE),
+  "With score"         = attr_wide |> arrange(With) |> pull(attribute),
+  "Without score"      = attr_wide |> arrange(Without) |> pull(attribute),
+  "Difference (with − without)" = attr_wide |> arrange(diff) |> pull(attribute)
+)
+attr_buttons <- imap(attr_orders, \(o, nm) list(
+  method = "relayout", label = nm, args = list(list(yaxis.categoryarray = o))))
+names(attr_buttons) <- NULL
+
 p |>
   # Sized so each bar is about as thick as the ballot-ranking bars (~19px)
   layout(barmode = "group", bargap = 0.35, bargroupgap = 0.15,
          yaxis = list(title = "", categoryorder = "array",
-                      categoryarray = rev(traits)),
+                      categoryarray = attr_orders[[1]]),
          xaxis = list(title = "Average index"),
-         shapes = list(vline(1)), legend = list(orientation = "h", y = -0.07, traceorder = "reversed"))
+         shapes = list(vline(1)), legend = list(orientation = "h", y = -0.1, traceorder = "reversed"),
+         margin = list(t = 60),
+         updatemenus = list(list(type = "dropdown", buttons = attr_buttons, active = 0,
+                                 x = 0, xanchor = "left", y = 1.02, yanchor = "bottom",
+                                 bgcolor = pal[["cream"]], bordercolor = pal[["brick"]],
+                                 font = list(color = pal[["navy"]]))),
+         annotations = list(list(text = "Sort by", x = 0, xref = "paper", xanchor = "right",
+                                 y = 1.02, yref = "paper", yanchor = "bottom", yshift = 4, xshift = -6,
+                                 showarrow = FALSE, font = list(family = head_font, color = pal[["brick"]]))))
 ```
 
 ### Table
