@@ -1107,10 +1107,21 @@ sankey_for <- function(m) {
     mutate(color = paste0(color, "59"))
   plot_ly(type = "sankey", arrangement = "snap",
           textfont = list(family = brand_font, color = pal[["navy"]], size = 12),
+          # Hover text goes to the custom tooltip (_photo-hover.html); plotly's own label is off
+          meta = "pie-tip",
           node = list(label = nodes$label, color = nodes$color, pad = 18, thickness = 16,
-                      customdata = paste0(nodes$full, "<br>Round ", nodes$round, " · ", mlab(m)),
-                      hovertemplate = "%{customdata}<extra></extra>"),
-          link = list(source = links$source, target = links$target, value = links$n, color = links$color)) |>
+                      customdata = paste0("<b>", nodes$node, "</b><br>", nodes$n, " ballot",
+                                          if_else(nodes$n == 1, "", "s"), "<br>Round ", nodes$round,
+                                          " · ", mlab(m)),
+                      hoverinfo = "none"),
+          link = list(source = links$source, target = links$target, value = links$n, color = links$color,
+                      customdata = paste0("<b>", if_else(links$node == links$node_to,
+                                                         paste(links$node, "(stays)"),
+                                                         paste(links$node, "→", links$node_to)),
+                                          "</b><br>", links$n,
+                                          " ballot", if_else(links$n == 1, "", "s"), "<br>Round ",
+                                          links$round, " → ", links$round + 1, " · ", mlab(m)),
+                      hoverinfo = "none")) |>
     layout(annotations = map(seq_len(nr), \(r) list(
       x = (r - 1) / max(nr - 1, 1), y = 1.07, xref = "paper", yref = "paper",
       text = paste("Round", r), showarrow = FALSE,

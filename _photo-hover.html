@@ -25,9 +25,19 @@
     gd.on("plotly_hover", function (ev) {
       var pt = ev.points && ev.points[0];
       // plotly R recycles meta to one value per point, so accept a string or an array
+      // Sankey hover points carry their trace as fullData/trace rather than data
+      if (pt && !pt.data) pt.data = pt.fullData || pt.trace;
       var meta = pt && pt.data && pt.data.meta;
       if (Array.isArray(meta)) meta = meta[0];
       if (meta !== "pie-tip") { tip.style.display = "none"; return; }
+      // Sankey nodes and links: the whole tooltip text is in customdata
+      if (pt.data.type === "sankey") {
+        img.style.display = "none";
+        txt.innerHTML = pt.customdata || "";
+        tip.style.borderColor = "";
+        if (!txt.innerHTML) { tip.style.display = "none"; return; }
+        tip.style.display = "block"; place(); return;
+      }
       var u = pt.customdata;
       if (typeof u === "string" && u.indexOf("http") === 0) {
         if (img.getAttribute("src") !== u) img.src = u;
