@@ -354,11 +354,29 @@ pre_scores <- pies |> filter(mtg %in% pre_mtgs) |>
 mdate <- set_names(paste0(format(meetings$date, "%b "), mday(meetings$date), format(meetings$date, ", %Y")),
                    meetings$meeting)
 mlab <- function(m) paste0("Meeting ", m, " (", unname(mdate[as.character(m)]), ")")
+mshort <- function(m) paste0("Mtg ", m, " · ", unname(mdate[as.character(m)]))
+
+# Tooltip text in the "title + facts" layout: a title, a short who/when line,
+# then "Label: value" facts and optional plain notes. _photo-hover.html turns
+# this into the styled box. Vectorised; empty or NA facts are dropped.
+tip <- function(title, meta = "", ..., .note = NULL) {
+  facts <- list(...)
+  out <- paste0(title, "<br>", meta)
+  for (nm in names(facts)) {
+    v <- as.character(facts[[nm]])
+    out <- paste0(out, ifelse(is.na(v) | v == "", "", paste0("<br>", nm, ": ", v)))
+  }
+  if (!is.null(.note)) out <- paste0(out, ifelse(is.na(.note) | .note == "", "", paste0("<br>", .note)))
+  out
+}
 
 pie_scores <- bind_rows(pre_scores, rcv_scores) |>
   mutate(finish_pct = 1 - (place - 1) / (n_pies - 1),
          era = factor(era, c("Single vote", "Ranked choice")),
-         hover = glue::glue("<b>{pie}</b><br>{member}<br>{mlab(mtg)} · place {place} of {n_pies}<br>Index {round(index, 2)}"))
+         hover = tip(pie, paste0(member, " · ", mshort(mtg)),
+                     Place = paste(place, "of", n_pies), Index = sprintf("%.2f", index),
+                     Votes = if_else(era == "Single vote", as.character(first), NA_character_),
+                     `1st-choice votes` = if_else(era == "Ranked choice", as.character(first), NA_character_)))
 
 # Sanity check: our IRV re-run should reproduce the official winners
 check <- tibble(mtg = rcv_mtgs, irv = map_int(irv, "winner")) |>
@@ -499,11 +517,11 @@ zm <- prof |> select(member, trait, share) |>
   pivot_wider(names_from = trait, values_from = share) |>
   slice(match(prof_rows, member))
 hover_txt <- prof |>
-  mutate(t = paste0("<b>", member, "</b> · ", trait,
-                    "<br>", k, " of ", n, " pies (", scales::percent(share, 1), ")",
-                    if_else(examples == "", "", paste0("<br>e.g. ", examples)),
-                    "<br>Average index with: ", if_else(is.na(with), "–", sprintf("%.2f", with)),
-                    " · without: ", if_else(is.na(without), "–", sprintf("%.2f", without)))) |>
+  mutate(t = tip(member, trait,
+                 `Their pies` = paste0(k, " of ", n, " (", scales::percent(share, 1), ")"),
+                 `Index with it` = if_else(is.na(with), "–", sprintf("%.2f", with)),
+                 `Index without` = if_else(is.na(without), "–", sprintf("%.2f", without)),
+                 .note = if_else(examples == "", NA_character_, paste0("e.g. ", examples)))) |>
   select(member, trait, t) |>
   pivot_wider(names_from = trait, values_from = t) |>
   slice(match(prof_rows, member))
@@ -630,8 +648,8 @@ sort_state <- function(i) {
     dots_y = map(eras, \(e) { d <- filter(dots, era == e); match(d$member, lvl) + d$jit }),
     stat_x = if (o$is_index) vals else rep(NA_real_, nrow(person)),
     stat_y = match(person$member, lvl),
-    stat_text = paste0(person$member, "<br>", o$label, ": ", fmt_val(vals, o$is_index),
-                       "<br>", person$pies, " pies · ", person$wins, " wins")
+    stat_text = paste0(tip(person$member, paste0(person$pies, " pies · ", person$wins, " wins")),
+                       "<br>", o$label, ": ", fmt_val(vals, o$is_index))
   )
 }
 st0 <- sort_state(1)
@@ -759,11 +777,12 @@ plot_ly(eb) |>
                hoverinfo = "none", showlegend = FALSE) |>
   add_markers(x = ~ybar, y = ~y, name = "Raw mean",
               marker = list(symbol = "circle-open", size = 11, color = pal[["grey"]], line = list(width = 2)),
-              text = ~paste0(member, "<br>Raw mean ", round(ybar, 2), " from ", n, " pies"), hoverinfo = "text") |>
+              text = ~tip(member, paste0(n, " voted pies"), `Raw mean` = sprintf("%.2f", ybar)), hoverinfo = "text") |>
   add_markers(x = ~shrunk, y = ~y, name = "Adjusted", showlegend = FALSE,
               marker = list(size = eb_px, opacity = 0),
-              text = ~paste0(member, "<br>Adjusted ", round(shrunk, 2), " (", round(lo, 2), " to ", round(hi, 2),
-                             ")<br>Shrinkage weight on own data: ", scales::percent(B, 1)),
+              text = ~tip(member, paste0(n, " voted pies"), Adjusted = sprintf("%.2f", shrunk),
+                          `95% interval` = paste0(sprintf("%.2f", lo), " to ", sprintf("%.2f", hi)),
+                          `Weight on own data` = scales::percent(B, 1)),
               hoverinfo = "text") |>
   layout(yaxis = list(tickvals = ~y, ticktext = ~paste0(member, " (", n, ")"), title = "", range = eb_yr),
          xaxis = list(title = "Mean index", range = eb_xr), shapes = list(vline(mu)),
@@ -783,8 +802,8 @@ Steady bakers sit near the diagonal (their typical pie is close to their best). 
 ```{r}
 #| label: consistency
 pie_scatter(person, "median", "best", px = scales::rescale(person$pies, c(16, 34)), label = "member",
-            hover = with(person, paste0(member, "<br>Median ", round(median, 2), " · best ", round(best, 2),
-                                        "<br>SD ", round(sd, 2), " · ", pies, " pies")),
+            hover = with(person, tip(member, paste0(pies, " voted pies"), Median = sprintf("%.2f", median),
+                                     `Best pie` = sprintf("%.2f", best), `Spread (SD)` = sprintf("%.2f", sd))),
             xr = c(-0.05, max(person$median) * 1.12), yr = c(-0.1, max(person$best) * 1.15)) |>
   layout(xaxis = list(title = "Typical pie (median index)"),
          yaxis = list(title = "Best pie (max index)"),
@@ -816,9 +835,10 @@ breadth <- rcv_scores |>
 fit <- lm(first_rate ~ appear_rate, breadth)
 pie_scatter(breadth, "appear_rate", "first_rate", px = scales::rescale(breadth$pies, c(16, 34)),
             label = "member",
-            hover = with(breadth, paste0(member, "<br>On ", scales::percent(appear_rate, 1), " of ballots",
-                                         "<br>First on ", scales::percent(first_rate, 1),
-                                         "<br>", first, " first-choice votes from ", pies, " pies")),
+            hover = with(breadth, tip(member, paste0(pies, " ranked-choice pies"),
+                                      `On ballots` = scales::percent(appear_rate, 1),
+                                      `Ranked first` = scales::percent(first_rate, 1),
+                                      `1st-choice votes` = first)),
             xr = c(0, max(breadth$appear_rate) * 1.1), yr = c(-0.02, max(breadth$first_rate) * 1.18)) |>
   add_lines(x = range(breadth$appear_rate), y = predict(fit, tibble(appear_rate = range(breadth$appear_rate))),
             inherit = FALSE, line = list(color = pal[["grey"]], dash = "dot"), name = "Trend",
@@ -924,8 +944,8 @@ mt <- sort(unique(hm$mtg))
 ord <- person |> arrange(median, mean) |> pull(member)
 grid <- expand_grid(member = ord, mtg = mt) |> left_join(hm, by = c("member", "mtg"))
 z <- matrix(grid$finish_pct, nrow = length(ord), byrow = TRUE)
-txt <- matrix(if_else(is.na(grid$pie), paste0(grid$member, "<br>", mlab(grid$mtg), ": no voted pie"),
-                      paste0(grid$hover, "<br>Finish percentile ", scales::percent(grid$finish_pct, 1))),
+txt <- matrix(if_else(is.na(grid$pie), tip(grid$member, mshort(grid$mtg), .note = "No voted pie"),
+                      paste0(grid$hover, "<br>Finish percentile: ", scales::percent(grid$finish_pct, 1))),
               nrow = length(ord), byrow = TRUE)
 wins <- grid |> filter(coalesce(wbp_winner, FALSE))
 photos <- matrix(coalesce(grid$photo, ""), nrow = length(ord), byrow = TRUE)
@@ -988,9 +1008,11 @@ for (g in rev(levels(attr_means$group))) {
   p <- add_bars(p, data = d, y = ~attribute, x = ~mean, name = g, orientation = "h",
                 marker = list(color = if (g == "With") pal[["brick"]] else pal[["navy"]]),
                 error_x = list(type = "data", array = d$half, color = pal[["grey"]], thickness = 1.2, width = 3),
-                text = ~paste0("<b>", attribute, ": ", tolower(group), "</b><br>Average index ", round(mean, 2),
-                               "<br>95% interval ", round(mean - half, 2), " to ", round(mean + half, 2),
-                               "<br>", n, " pies"),
+                text = ~tip(attribute, if_else(group == "With", "Pies with it", "Pies without it"),
+                            `Average index` = sprintf("%.2f", mean),
+                            `95% interval` = if_else(is.na(half), NA_character_,
+                                                     paste0(sprintf("%.2f", mean - half), " to ", sprintf("%.2f", mean + half))),
+                            Pies = n),
                 hoverinfo = "text", textposition = "none")
 }
 # Sort options. Plotly draws the first category at the bottom, so each order
@@ -1053,8 +1075,9 @@ The bar is the share of the meeting's points that went to savory pies; the diamo
 #| label: savory-meeting
 plot_ly(mtg_stats, x = ~label) |>
   add_bars(y = ~savory_point_share, name = "Savory share of points", marker = list(color = pal[["gold"]]),
-           text = ~paste0(mlab(mtg), "<br>Savory pies: ", scales::percent(savory_pie_share, 1),
-                          " of the field, ", scales::percent(savory_point_share, 1), " of the points"),
+           text = ~tip(paste("Meeting", mtg), unname(mdate[as.character(mtg)]),
+                       `Savory share of pies` = scales::percent(savory_pie_share, 1),
+                       `Savory share of points` = scales::percent(savory_point_share, 1)),
            hoverinfo = "text", textposition = "none") |>
   add_markers(y = ~savory_pie_share, name = "Savory share of pies",
               marker = list(color = pal[["navy"]], size = 12, symbol = "diamond"), hoverinfo = "none") |>
@@ -1110,17 +1133,14 @@ sankey_for <- function(m) {
           # Hover text goes to the custom tooltip (_photo-hover.html); plotly's own label is off
           meta = "pie-tip",
           node = list(label = nodes$label, color = nodes$color, pad = 18, thickness = 16,
-                      customdata = paste0("<b>", nodes$node, "</b><br>", nodes$n, " ballot",
-                                          if_else(nodes$n == 1, "", "s"), "<br>Round ", nodes$round,
-                                          " · ", mlab(m)),
+                      customdata = tip(nodes$node, paste0("Round ", nodes$round, " · ", mshort(m)),
+                                       Ballots = nodes$n),
                       hoverinfo = "none"),
           link = list(source = links$source, target = links$target, value = links$n, color = links$color,
-                      customdata = paste0("<b>", if_else(links$node == links$node_to,
-                                                         paste(links$node, "(stays)"),
-                                                         paste(links$node, "→", links$node_to)),
-                                          "</b><br>", links$n,
-                                          " ballot", if_else(links$n == 1, "", "s"), "<br>Round ",
-                                          links$round, " → ", links$round + 1, " · ", mlab(m)),
+                      customdata = tip(if_else(links$node == links$node_to, paste(links$node, "(stays)"),
+                                               paste(links$node, "→", links$node_to)),
+                                       paste0("Round ", links$round, " → ", links$round + 1, " · ", mshort(m)),
+                                       Ballots = links$n),
                       hoverinfo = "none")) |>
     layout(annotations = map(seq_len(nr), \(r) list(
       x = (r - 1) / max(nr - 1, 1), y = 1.07, xref = "paper", yref = "paper",
@@ -1158,7 +1178,7 @@ rank_bar <- function(m) {
   n_bal <- n_distinct(ballots$ballot[ballots$mtg == m])
   plot_ly(d, x = ~n, y = ~lab, color = ~choice, type = "bar", orientation = "h",
           colors = c(`1st choice` = pal[["brick"]], `2nd choice` = pal[["gold"]], `3rd choice` = pal[["grey"]]),
-          text = ~paste0("<b>", pie, "</b><br>", member, "<br>", mlab(m), "<br>", choice, " on ", n,
+          text = ~paste0(tip(pie, paste0(member, " · ", mshort(m))), "<br>", choice, ": ", n,
                          " of ", n_bal, " ballots"),
           customdata = ~photo, hoverinfo = "none", meta = "pie-tip", textposition = "none") |>
     layout(barmode = "stack",
@@ -1303,11 +1323,12 @@ plot_ly(mtg_stats, x = ~margin, y = ~contenders, type = "scatter", mode = "marke
         symbol = ~if_else(invitational, "Invitational", "Regular"),
         symbols = c(Invitational = "diamond", Regular = "circle"),
         marker = list(size = 14, line = list(color = pal[["navy"]], width = 1)),
-        hovertext = ~paste0("<b>", mlab(mtg), "</b>: ", winner, " (", winner_baker, ")",
-                            "<br>Winner took ", scales::percent(winner_share, 1), " of points, runner-up ",
-                            scales::percent(runner_up_share, 1),
-                            "<br>", round(contenders, 1), " real contenders among ", n_pies, " pies",
-                            "<br>", scales::percent(shutouts, 1), " of pies got no votes"),
+        hovertext = ~tip(paste("Meeting", mtg), unname(mdate[as.character(mtg)]),
+                         Winner = paste0(winner, " (", word(winner_baker, 1), ")"),
+                         `Winner's share` = scales::percent(winner_share, 1),
+                         `Runner-up share` = scales::percent(runner_up_share, 1),
+                         `Real contenders` = paste(round(contenders, 1), "of", n_pies),
+                         `Pies with no votes` = scales::percent(shutouts, 1)),
         hoverinfo = "text") |>
   layout(xaxis = list(title = "Winning margin (share of points)", tickformat = ".0%"),
          yaxis = list(title = "Real contenders"), showlegend = FALSE)
@@ -1351,9 +1372,10 @@ Ranked-choice meetings only. **Ballot agreement** is the average overlap between
 ag <- mtg_stats |> filter(!is.na(agreement))
 plot_ly(ag) |>
   add_bars(x = ~label, y = ~agreement, marker = list(color = pal[["navy"]]), name = "Ballot agreement",
-           text = ~paste0(mlab(mtg), "<br>Ballot agreement ", scales::percent(agreement, 1),
-                          "<br>Leader had ", scales::percent(first_round_share, 1), " of first choices",
-                          "<br>Decided in ", rounds, " round(s)"),
+           text = ~tip(paste("Meeting", mtg), unname(mdate[as.character(mtg)]),
+                       `Ballot agreement` = scales::percent(agreement, 1),
+                       `Leader's 1st choices` = scales::percent(first_round_share, 1),
+                       Rounds = rounds),
            hoverinfo = "text", textposition = "none") |>
   add_markers(x = ~label, y = ~first_round_share, name = "Leader's first-round share",
               marker = list(color = pal[["brick"]], size = 12, symbol = "diamond"),
@@ -1373,8 +1395,8 @@ The host's pie at each meeting held at someone's house, compared with the meetin
 #| label: host
 plot_ly(host_pies, x = ~paste("Mtg", mtg), y = ~index, type = "bar",
         marker = list(color = if_else(host_pies$index >= 1, pal[["brick"]], pal[["navy"]])),
-        text = ~paste0(mlab(mtg), " at ", member, "'s<br>", pie, ": index ", round(index, 2),
-                       ", place ", place, " of ", n_pies),
+        text = ~tip(pie, paste0(member, " (host) · ", mshort(mtg)),
+                    Index = sprintf("%.2f", index), Place = paste(place, "of", n_pies)),
         hoverinfo = "text", textposition = "none") |>
   layout(xaxis = list(title = "", categoryorder = "array", categoryarray = paste("Mtg", host_pies$mtg)),
          yaxis = list(title = "Host's pie index"), shapes = list(hline(1)))
@@ -1454,8 +1476,8 @@ mc <- methods |>
 plot_ly(mc, x = ~factor(paste("Mtg", mtg), paste("Mtg", rcv_mtgs)), y = ~method, color = ~same,
         colors = c(Different = pal[["brick"]], `No winner` = pal[["grey"]], `Same as IRV` = pal[["navy"]]),
         type = "scatter", mode = "markers", marker = list(size = 22, symbol = "square"),
-        text = ~paste0(mlab(mtg), " · ", method, "<br>Winner: ", label,
-                       "<br>IRV winner: ", pname[as.character(IRV)]),
+        text = ~tip(paste0("Meeting ", mtg, " · ", method), unname(mdate[as.character(mtg)]),
+                    Winner = label, `IRV winner` = unname(pname[as.character(IRV)])),
         hoverinfo = "text") |>
   layout(xaxis = list(title = ""), yaxis = list(title = "", autorange = "reversed"),
          legend = list(orientation = "h", y = -0.2))

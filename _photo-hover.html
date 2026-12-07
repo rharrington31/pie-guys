@@ -7,6 +7,22 @@
   var tip = document.getElementById("pie-photo-tip");
   var img = tip.querySelector("img"), txt = tip.querySelector(".pie-tip-text");
   var mx = 0, my = 0;
+  // "Title<br>meta<br>Label: value<br>…" -> serif title, red who/when line,
+  // two-column facts; lines without "Label: " become plain notes
+  function render(html) {
+    var lines = String(html).split(/<br\s*\/?>/i);
+    var strip = function (x) { return x.replace(/<\/?b>/gi, ""); };
+    var out = '<div class="tt-title">' + strip(lines[0] || "") + "</div>";
+    if (lines[1]) out += '<div class="tt-meta">' + lines[1] + "</div>";
+    var facts = "", notes = "";
+    lines.slice(2).forEach(function (l) {
+      var m = l.match(/^([^:<]{1,40}):\s+(.*)$/);
+      if (m) facts += "<dt>" + m[1] + "</dt><dd>" + m[2] + "</dd>";
+      else if (l) notes += '<div class="tt-note">' + l + "</div>";
+    });
+    if (facts) out += '<dl class="tt-facts">' + facts + "</dl>";
+    return out + notes;
+  }
   function place() {
     var w = tip.offsetWidth, h = tip.offsetHeight;
     var x = mx + 18, y = my - h / 2;
@@ -33,7 +49,7 @@
       // Sankey nodes and links: the whole tooltip text is in customdata
       if (pt.data.type === "sankey") {
         img.style.display = "none";
-        txt.innerHTML = pt.customdata || "";
+        txt.innerHTML = pt.customdata ? render(pt.customdata) : "";
         tip.style.borderColor = "";
         if (!txt.innerHTML) { tip.style.display = "none"; return; }
         tip.style.display = "block"; place(); return;
@@ -49,7 +65,8 @@
       if (hov === undefined && pt.data.hovertext !== undefined) {
         hov = Array.isArray(pt.data.hovertext) ? pt.data.hovertext[pt.pointNumber] : pt.data.hovertext;
       }
-      txt.innerHTML = (hov !== undefined && hov !== null && hov !== "") ? hov : (pt.text || "");
+      var raw = (hov !== undefined && hov !== null && hov !== "") ? hov : (pt.text || "");
+      txt.innerHTML = raw ? render(raw) : "";
       if (!txt.innerHTML) { tip.style.display = "none"; return; }
       var mc = pt.data.marker && pt.data.marker.color;
       tip.style.borderColor = (typeof mc === "string") ? mc : "";
