@@ -632,7 +632,8 @@ for (i in seq_along(eras)) {
   p <- add_markers(p, x = d$index, y = st0$dots_y[[i]], name = eras[i],
                    marker = list(size = 9, opacity = 0.5,
                                  color = if (eras[i] == "Single vote") pal[["navy"]] else pal[["brick"]]),
-                   text = d$hover, hoverinfo = "text", customdata = d$photo)
+                   # Custom tooltip (see _photo-hover.html): details + photo in one box
+                   text = d$hover, hoverinfo = "none", customdata = d$photo, meta = "pie-tip")
 }
 # Invisible markers under the pies carry their hover text
 p <- add_markers(p, x = st0$stat_x, y = st0$stat_y, name = st0$label, showlegend = FALSE,

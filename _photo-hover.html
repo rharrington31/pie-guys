@@ -1,15 +1,16 @@
-<div id="pie-photo-tip" aria-hidden="true"><img alt=""></div>
+<div id="pie-photo-tip" aria-hidden="true"><img alt=""><div class="pie-tip-text"></div></div>
 <script>
-// Show a pie's photo next to the cursor when hovering any plotly point whose
-// customdata is an image URL (set per point in the R code).
+// Custom tooltip for plotly traces tagged meta = "pie-tip": the point's hover
+// text plus, when customdata holds an image URL, a photo of the pie, all in one
+// box. Those traces set hoverinfo = "none" so plotly's own label stays hidden.
 (function () {
-  var tip = document.getElementById("pie-photo-tip"), img = tip.querySelector("img");
+  var tip = document.getElementById("pie-photo-tip");
+  var img = tip.querySelector("img"), txt = tip.querySelector(".pie-tip-text");
   var mx = 0, my = 0;
   function place() {
     var w = tip.offsetWidth, h = tip.offsetHeight;
-    // Sit to the left of the cursor so it doesn't cover plotly's hover label
-    var x = mx - w - 28, y = my - h / 2;
-    if (x < 8) x = mx + 28;
+    var x = mx + 18, y = my - h / 2;
+    if (x + w > window.innerWidth - 8) x = mx - w - 18;
     y = Math.max(8, Math.min(y, window.innerHeight - h - 8));
     tip.style.left = x + "px"; tip.style.top = y + "px";
   }
@@ -22,11 +23,21 @@
     if (gd._pieHover || !gd.on) return;
     gd._pieHover = true;
     gd.on("plotly_hover", function (ev) {
-      var pt = ev.points && ev.points[0], u = pt && pt.customdata;
+      var pt = ev.points && ev.points[0];
+      // plotly R recycles meta to one value per point, so accept a string or an array
+      var meta = pt && pt.data && pt.data.meta;
+      if (Array.isArray(meta)) meta = meta[0];
+      if (meta !== "pie-tip") { tip.style.display = "none"; return; }
+      var u = pt.customdata;
       if (typeof u === "string" && u.indexOf("http") === 0) {
-        if (img.src !== u) img.src = u;
-        tip.style.display = "block"; place();
-      } else { tip.style.display = "none"; }
+        if (img.getAttribute("src") !== u) img.src = u;
+        img.style.display = "block";
+      } else {
+        img.style.display = "none";
+      }
+      txt.innerHTML = pt.text || "";
+      tip.style.borderColor = pt.data.marker && pt.data.marker.color || "";
+      tip.style.display = "block"; place();
     });
     gd.on("plotly_unhover", function () { tip.style.display = "none"; });
   }

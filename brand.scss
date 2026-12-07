@@ -266,10 +266,13 @@ details.gp-rules table { font-size: 0.85rem; margin-top: 0.5rem; }
 }
 
 
-// Pie photo shown on hover (see _photo-hover.html)
+// Custom pie tooltip: hover details with the pie's photo (see _photo-hover.html)
 #pie-photo-tip {
   display: none; position: fixed; z-index: 2000; pointer-events: none;
-  padding: 6px; background: $gp-cream; border: 2px solid $gp-rim; border-radius: 10px;
+  width: 236px; padding: 6px; background: $gp-cream;
+  border: 2px solid $gp-navy; border-radius: 8px;
   box-shadow: 0 6px 18px rgba($gp-navy, 0.25);
-  img { display: block; width: 220px; height: auto; max-height: 220px; object-fit: cover; border-radius: 6px; }
+  font-family: "Libre Franklin", sans-serif; font-size: 0.8rem; line-height: 1.35; color: $gp-navy;
+  img { display: block; width: 100%; height: 160px; object-fit: cover; border-radius: 5px; margin-bottom: 6px; }
+  .pie-tip-text { padding: 0 2px 2px; }
 }
