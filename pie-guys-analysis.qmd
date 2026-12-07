@@ -39,15 +39,26 @@ head_font  <- "Fraunces, Georgia, serif"
 
 # Every plotly chart gets the brand fonts and background when it prints.
 brand_plotly <- function(p) {
-  p |>
+  p <- p |>
     layout(font = list(family = brand_font, color = pal[["navy"]], size = 13),
            paper_bgcolor = "rgba(0,0,0,0)", plot_bgcolor = "rgba(0,0,0,0)",
            colorway = unname(pal[c("brick", "navy", "gold", "rim")]),
-           hoverlabel = list(font = list(family = brand_font), bgcolor = pal[["cream"]],
-                             bordercolor = pal[["navy"]]),
+           hoverlabel = list(font = list(family = brand_font, color = pal[["navy"]], size = 13),
+                             bgcolor = pal[["cream"]], bordercolor = pal[["navy"]], align = "left"),
            xaxis = list(gridcolor = pal[["crust"]], linecolor = pal[["grey"]], zerolinecolor = pal[["crust"]]),
            yaxis = list(gridcolor = pal[["crust"]], linecolor = pal[["grey"]], zerolinecolor = pal[["crust"]])) |>
     config(displaylogo = FALSE)
+  # Hand every hover-text trace to the custom tooltip in _photo-hover.html
+  b <- plotly_build(p)
+  b$x$data <- map(b$x$data, \(tr) {
+    hi <- tr$hoverinfo[1] %||% "all"
+    has_text <- !is.null(tr$text) || !is.null(tr$hovertext)
+    if (!identical(tr$type, "sankey") && !hi %in% c("none", "skip") && has_text) {
+      tr$hoverinfo <- "none"; tr$meta <- "pie-tip"
+    }
+    tr
+  })
+  b
 }
 registerS3method("knit_print", "plotly", function(x, ...) {
   x <- brand_plotly(x)
@@ -536,10 +547,15 @@ cell_labels <- pmap(list(rep(traits, each = length(prof_rows)), rep(prof_rows, t
   x = tr, y = who, text = scales::percent(v, 1), showarrow = FALSE,
   font = list(size = 10, color = label_colour(v, prof_scale))))
 prof_sorts <- map(prof_sorts, \(o) c(o, list(labels = paste0(o$order, " (", o$value(o$order), ")"))))
+prof_rows_in <- function(o) match(o$order, prof_rows)
 prof_buttons <- map(prof_sorts, \(o) list(
-  method = "relayout", label = o$label,
-  args = list(list(yaxis.categoryarray = o$order, yaxis.tickvals = o$order, yaxis.ticktext = o$labels))))
-plot_ly(x = traits, y = prof_rows, z = z, text = tx, hoverinfo = "text", type = "heatmap",
+  method = "update", label = o$label,
+  args = list(list(y = list(o$order), z = list(z[prof_rows_in(o), , drop = FALSE]),
+                   text = list(tx[prof_rows_in(o), , drop = FALSE])),
+              list(yaxis.categoryarray = o$order, yaxis.tickvals = o$order, yaxis.ticktext = o$labels))))
+o1 <- prof_sorts[[1]]
+plot_ly(x = traits, y = o1$order, z = z[prof_rows_in(o1), , drop = FALSE],
+        text = tx[prof_rows_in(o1), , drop = FALSE], hoverinfo = "text", type = "heatmap",
         colorscale = prof_scale,
         zmin = 0, zmax = 1, xgap = 2, ygap = 2,
         colorbar = list(title = "Share of<br>their pies", tickformat = ".0%")) |>

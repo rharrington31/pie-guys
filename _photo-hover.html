@@ -35,8 +35,14 @@
       } else {
         img.style.display = "none";
       }
-      txt.innerHTML = pt.text || "";
-      tip.style.borderColor = pt.data.marker && pt.data.marker.color || "";
+      var hov = pt.hovertext;
+      if (hov === undefined && pt.data.hovertext !== undefined) {
+        hov = Array.isArray(pt.data.hovertext) ? pt.data.hovertext[pt.pointNumber] : pt.data.hovertext;
+      }
+      txt.innerHTML = (hov !== undefined && hov !== null && hov !== "") ? hov : (pt.text || "");
+      if (!txt.innerHTML) { tip.style.display = "none"; return; }
+      var mc = pt.data.marker && pt.data.marker.color;
+      tip.style.borderColor = (typeof mc === "string") ? mc : "";
       tip.style.display = "block"; place();
     });
     gd.on("plotly_unhover", function () { tip.style.display = "none"; });
