@@ -75,6 +75,17 @@ pie_marker <- function(fill = pal[["brick"]], edge = "#6E2519", cream = pal[["cr
 }
 pie_img <- pie_marker()
 
+# Hand traces that carry pie photos (customdata) to the custom photo tooltip in
+# _photo-hover.html: hide plotly's own label and tag the trace.
+pie_tip <- function(p) {
+  b <- plotly_build(p)
+  b$x$data <- map(b$x$data, \(tr) {
+    if (!is.null(tr$customdata)) { tr$hoverinfo <- "none"; tr$meta <- "pie-tip" }
+    tr
+  })
+  b
+}
+
 # Scatter of pie markers. Plotly can't use custom marker shapes, so the pies are
 # layout images in data coordinates; invisible markers underneath carry the
 # hover text and labels. `px` is each pie's diameter in pixels at the default
@@ -850,7 +861,7 @@ td <- td |> left_join(select(slopes, member, panel), by = "member") |>
 g <- ggplot(td, aes(mtg, index, text = hover)) +
   geom_hline(yintercept = 1, linetype = "dotted", colour = pal[["grey"]]) +
   geom_smooth(aes(group = member), method = "lm", se = FALSE, colour = pal[["brick"]], linewidth = 0.8) +
-  geom_point(aes(colour = era), size = 2, alpha = 0.5) +
+  geom_point(aes(colour = era, customdata = photo), size = 2, alpha = 0.5) +
   scale_colour_manual(values = c(pal[["navy"]], pal[["brick"]]), name = NULL) +
   facet_wrap(~panel, ncol = 4) +
   labs(x = "Meeting", y = "Index") +
@@ -860,7 +871,8 @@ g <- ggplot(td, aes(mtg, index, text = hover)) +
         panel.grid = element_line(colour = pal[["crust"]]))
 ggplotly(g, tooltip = "text") |>
   layout(legend = list(orientation = "h", x = 0, xanchor = "left", y = -0.1, entrywidth = 140),
-         margin = list(t = 40))
+         margin = list(t = 40)) |>
+  pie_tip()
 ```
 
 ### Table
@@ -900,14 +912,19 @@ txt <- matrix(if_else(is.na(grid$pie), paste0(grid$member, "<br>", mlab(grid$mtg
                       paste0(grid$hover, "<br>Finish percentile ", scales::percent(grid$finish_pct, 1))),
               nrow = length(ord), byrow = TRUE)
 wins <- grid |> filter(coalesce(wbp_winner, FALSE))
+photos <- matrix(coalesce(grid$photo, ""), nrow = length(ord), byrow = TRUE)
 
-plot_ly(x = paste("Mtg", mt), y = ord, z = z, text = txt, hoverinfo = "text", type = "heatmap",
+plot_ly(x = paste("Mtg", mt), y = ord, z = z, text = txt, hoverinfo = "none", type = "heatmap",
+        customdata = photos, meta = "pie-tip",
         colorscale = list(c(0, pal[["crust"]]), c(0.5, pal[["gold"]]), c(1, pal[["brick"]])), zmin = 0, zmax = 1, xgap = 2, ygap = 2,
         colorbar = list(title = "Finish", tickformat = ".0%")) |>
   add_annotations(x = paste("Mtg", wins$mtg), y = wins$member, text = "★", showarrow = FALSE,
                   font = list(color = "white", size = 16)) |>
   layout(xaxis = list(title = "", categoryorder = "array", categoryarray = paste("Mtg", mt)),
-         yaxis = list(title = ""))
+         yaxis = list(title = "")) |>
+  # plotly's R API drops matrix customdata on heatmaps, so set it on the built trace
+  plotly_build() |>
+  (\(b) { b$x$data[[1]]$customdata <- photos; b })()
 ```
 
 ```{=html}
@@ -1092,7 +1109,8 @@ votes_bar <- function(m) {
     mutate(lab = paste0(pie, " · ", word(member, 1)))
   plot_ly(d, x = ~first, y = ~lab, type = "bar", orientation = "h",
           marker = list(color = if_else(d$wbp_winner, pal[["brick"]], pal[["navy"]])),
-          text = ~hover, hoverinfo = "text", textposition = "none") |>
+          text = ~hover, customdata = ~photo, hoverinfo = "none", meta = "pie-tip",
+          textposition = "none") |>
     layout(xaxis = list(title = if (m %in% rcv_mtgs) "First-choice votes" else "Votes", dtick = 1),
            yaxis = list(title = "", categoryorder = "array", categoryarray = d$lab),
            margin = list(l = 10)) |>
@@ -1102,9 +1120,9 @@ votes_bar <- function(m) {
 # Horizontal stacked bars of first / second / third choices, ranked-choice meetings
 rank_bar <- function(m) {
   d <- pie_scores |> filter(mtg == m) |>
-    select(pie_id, pie, member, points, wbp_winner) |>
+    select(pie_id, pie, member, points, wbp_winner, photo) |>
     left_join(ballots |> filter(mtg == m) |> count(pie_id, rank), by = "pie_id") |>
-    complete(nesting(pie_id, pie, member, points, wbp_winner), rank = 1:3, fill = list(n = 0L)) |>
+    complete(nesting(pie_id, pie, member, points, wbp_winner, photo), rank = 1:3, fill = list(n = 0L)) |>
     filter(!is.na(rank)) |>
     mutate(lab = paste0(if_else(wbp_winner, "★ ", ""), pie, " · ", word(member, 1)),
            choice = factor(c("1st choice", "2nd choice", "3rd choice")[rank],
@@ -1115,7 +1133,7 @@ rank_bar <- function(m) {
           colors = c(`1st choice` = pal[["brick"]], `2nd choice` = pal[["gold"]], `3rd choice` = pal[["grey"]]),
           text = ~paste0("<b>", pie, "</b><br>", member, "<br>", mlab(m), "<br>", choice, " on ", n,
                          " of ", n_bal, " ballots"),
-          hoverinfo = "text", textposition = "none") |>
+          customdata = ~photo, hoverinfo = "none", meta = "pie-tip", textposition = "none") |>
     layout(barmode = "stack",
            xaxis = list(title = "Ballots", dtick = 1),
            yaxis = list(title = "", categoryorder = "array", categoryarray = ord),
@@ -1221,10 +1239,11 @@ spread_chart <- function(kind = c("violin", "box", "dots")) {
   p |>
     add_markers(data = others, x = ~x, y = ~index, name = "Other pies",
                 marker = list(color = pal[["navy"]], size = 9, opacity = 0.5),
-                text = ~hover, hoverinfo = "text") |>
+                text = ~hover, customdata = ~photo, hoverinfo = "none", meta = "pie-tip") |>
     # Invisible markers under the winners' pies carry their hover text
     add_markers(data = winners, x = ~mtg, y = ~index, name = "Winner", showlegend = FALSE,
-                marker = list(size = win_px, opacity = 0), text = ~hover, hoverinfo = "text") |>
+                marker = list(size = win_px, opacity = 0), text = ~hover,
+                customdata = ~photo, hoverinfo = "none", meta = "pie-tip") |>
     layout(xaxis = list(title = "Meeting", tickvals = sort(unique(ms$mtg)), zeroline = FALSE, range = ms_xr),
            yaxis = list(title = "Index (1.0 = average pie at its meeting)", range = ms_yr),
            images = imgs, shapes = list(hline(1)),
