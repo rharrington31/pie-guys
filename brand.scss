@@ -226,3 +226,11 @@ h3 { font-size: 1.05rem; color: $gp-brick; text-transform: uppercase; letter-spa
 details.gp-rules { margin: 0.5rem 0 1.5rem; }
 details.gp-rules > summary { color: $gp-brick; cursor: pointer; font-size: 0.9rem; }
 details.gp-rules table { font-size: 0.85rem; margin-top: 0.5rem; }
+
+// Table of contents: pulled further left and lower, leaving more room
+// between it and the analysis
+#quarto-sidebar-toc-left.toc-left {
+  margin-left: -2rem;
+  padding-top: 4.5rem;
+  max-width: 220px;
+}
