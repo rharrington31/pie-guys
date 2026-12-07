@@ -1,5 +1,5 @@
 ---
-title: "Guys & Pies: World's Best Pie analysis"
+title: "World's Best Pie Report"
 format:
   html:
     toc: true
