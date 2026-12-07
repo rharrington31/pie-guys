@@ -11,6 +11,7 @@ format:
     theme: [cosmo, brand.scss]
     include-before-body: _masthead.html
     include-in-header: _favicon.html
+    include-after-body: _photo-hover.html
     fig-width: 9
 execute:
   warning: false
@@ -189,11 +190,24 @@ meetings <- read_sheet(pie_db_id, sheet = "Meetings", col_types = "c") |>
 pies <- read_sheet(pie_db_id, sheet = "Pies", col_types = "c") |>
   janitor::clean_names() |>
   rename(gf = starts_with("gluten"), wbp_winner = matches("best_pie")) |>
+  mutate(sheet_row = row_number() + 1) |>
   filter(!is.na(mtg), !is.na(member)) |>
   mutate(mtg = as.integer(mtg), date = mdy(date, quiet = TRUE),
          across(c(diy_crust, diy_filling, gf, wbp_winner), ~ coalesce(.x == "TRUE", FALSE)),
          pie_id = row_number()) |>
   group_by(mtg) |> mutate(n_pies = n()) |> ungroup()
+
+# Pie photos: each Pie cell links to a photo in Google Drive. Hover images use
+# Drive's thumbnail URL, so they load live and only work for link-shared files.
+photo_cells <- range_read_cells(pie_db_id, sheet = "Pies", range = "D2:D", cell_data = "full")
+photo_ids <- tibble(
+  sheet_row = photo_cells$row,
+  link = map_chr(photo_cells$cell, \(c) c$hyperlink %||% NA_character_)
+) |>
+  mutate(drive_id = str_match(link, "/d/([^/?]+)")[, 2],
+         photo = if_else(is.na(drive_id), NA_character_,
+                         paste0("https://drive.google.com/thumbnail?id=", drive_id, "&sz=w400")))
+pies <- pies |> left_join(select(photo_ids, sheet_row, photo), by = "sheet_row")
 
 completed <- meetings |> filter(status == "Completed") |> pull(meeting)
 
@@ -549,7 +563,7 @@ flavour_rules |>
 
 ## Who bakes the best pies?
 
-Every dot is one pie. Use **Sort by** to order bakers by median (the default), mean, best pie, worst pie, number of pies or wins. The sorted value appears next to each name, and for the score-based options a pie marks it on the chart.
+Every dot is one pie; hover over one to see a photo of it (where the sheet has one). Use **Sort by** to order bakers by median (the default), mean, best pie, worst pie, number of pies or wins. The sorted value appears next to each name, and for the score-based options a pie marks it on the chart.
 
 ::: {.panel-tabset}
 
@@ -618,7 +632,7 @@ for (i in seq_along(eras)) {
   p <- add_markers(p, x = d$index, y = st0$dots_y[[i]], name = eras[i],
                    marker = list(size = 9, opacity = 0.5,
                                  color = if (eras[i] == "Single vote") pal[["navy"]] else pal[["brick"]]),
-                   text = d$hover, hoverinfo = "text")
+                   text = d$hover, hoverinfo = "text", customdata = d$photo)
 }
 # Invisible markers under the pies carry their hover text
 p <- add_markers(p, x = st0$stat_x, y = st0$stat_y, name = st0$label, showlegend = FALSE,

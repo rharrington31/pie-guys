@@ -1,0 +1,36 @@
+<div id="pie-photo-tip" aria-hidden="true"><img alt=""></div>
+<script>
+// Show a pie's photo next to the cursor when hovering any plotly point whose
+// customdata is an image URL (set per point in the R code).
+(function () {
+  var tip = document.getElementById("pie-photo-tip"), img = tip.querySelector("img");
+  var mx = 0, my = 0;
+  function place() {
+    var w = tip.offsetWidth, h = tip.offsetHeight;
+    // Sit to the left of the cursor so it doesn't cover plotly's hover label
+    var x = mx - w - 28, y = my - h / 2;
+    if (x < 8) x = mx + 28;
+    y = Math.max(8, Math.min(y, window.innerHeight - h - 8));
+    tip.style.left = x + "px"; tip.style.top = y + "px";
+  }
+  document.addEventListener("mousemove", function (e) {
+    mx = e.clientX; my = e.clientY;
+    if (tip.style.display === "block") place();
+  });
+  img.addEventListener("load", place);
+  function attach(gd) {
+    if (gd._pieHover || !gd.on) return;
+    gd._pieHover = true;
+    gd.on("plotly_hover", function (ev) {
+      var pt = ev.points && ev.points[0], u = pt && pt.customdata;
+      if (typeof u === "string" && u.indexOf("http") === 0) {
+        if (img.src !== u) img.src = u;
+        tip.style.display = "block"; place();
+      } else { tip.style.display = "none"; }
+    });
+    gd.on("plotly_unhover", function () { tip.style.display = "none"; });
+  }
+  function scan() { document.querySelectorAll(".js-plotly-plot").forEach(attach); }
+  window.addEventListener("load", function () { scan(); setTimeout(scan, 1500); });
+})();
+</script>

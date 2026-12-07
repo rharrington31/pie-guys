@@ -264,3 +264,12 @@ details.gp-rules table { font-size: 0.85rem; margin-top: 0.5rem; }
   color: $gp-brick !important; padding-left: 22px !important;
   background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Cpath d='M20 2 L20.0 1.4 L23.0 4.9 L27.1 2.8 L28.6 7.2 L33.2 6.8 L32.8 11.4 L37.2 12.9 L35.1 17.0 L38.6 20.0 L35.1 23.0 L37.2 27.1 L32.8 28.6 L33.2 33.2 L28.6 32.8 L27.1 37.2 L23.0 35.1 L20.0 38.6 L17.0 35.1 L12.9 37.2 L11.4 32.8 L6.8 33.2 L7.2 28.6 L2.8 27.1 L4.9 23.0 L1.4 20.0 L4.9 17.0 L2.8 12.9 L7.2 11.4 L6.8 6.8 L11.4 7.2 L12.9 2.8 L17.0 4.9 L20.0 1.4 Z' fill='%23F5EEDF' stroke='%23A8402F' stroke-width='2.4'/%3E%3C/svg%3E") left center / 15px 15px no-repeat;
 }
+
+
+// Pie photo shown on hover (see _photo-hover.html)
+#pie-photo-tip {
+  display: none; position: fixed; z-index: 2000; pointer-events: none;
+  padding: 6px; background: $gp-cream; border: 2px solid $gp-rim; border-radius: 10px;
+  box-shadow: 0 6px 18px rgba($gp-navy, 0.25);
+  img { display: block; width: 220px; height: auto; max-height: 220px; object-fit: cover; border-radius: 6px; }
+}
